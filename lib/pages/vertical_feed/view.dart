@@ -218,20 +218,11 @@ class _VideoPageState extends State<_VideoPage>
       }
     });
 
-    _bufferWorker = ever(controller.player.isBuffering, (buffering) {
+    _bufferWorker = ever(controller.playerPool.isBuffering, (buffering) {
       if (!mounted) return;
       final show = buffering == true && controller.ready.value;
       if (show == _showBuffering) return;
       setState(() => _showBuffering = show);
-      if (show) {
-        if (!_bufferPulse.isAnimating) {
-          _bufferPulse.forward(from: 0);
-        }
-      } else {
-        _bufferPulse
-          ..stop()
-          ..value = 1.0;
-      }
     });
 
     _panelWorker = ever(controller.panelOpen, (open) {
@@ -272,6 +263,7 @@ class _VideoPageState extends State<_VideoPage>
     if (mounted) setState(() {});
 
     await controller.player.setPlaybackSpeed(3.0);
+    unawaited(controller.playerPool.setSpeed(3.0));
   }
 
   Future<void> _stopFastPlayback() async {
@@ -285,6 +277,7 @@ class _VideoPageState extends State<_VideoPage>
     if (mounted) setState(() {});
 
     await controller.player.setPlaybackSpeed(speed);
+    unawaited(controller.playerPool.setSpeed(speed));
   }
 
   Future<void> _handleDoubleTap() async {
@@ -823,7 +816,10 @@ class _VideoPageState extends State<_VideoPage>
 
   void _onSeekStart(double value) {
     final player = controller.player;
-    final seconds = value.round().clamp(0, player.duration.value).toInt();
+    final maxSec = controller.playerPool.durationSec.value > 0
+        ? controller.playerPool.durationSec.value
+        : player.duration.value;
+    final seconds = value.round().clamp(0, maxSec).toInt();
     player.onSeekStart(seconds);
     _bufferTimer?.cancel();
     if (mounted) {
@@ -834,7 +830,10 @@ class _VideoPageState extends State<_VideoPage>
 
   void _onSeekUpdate(double value) {
     final player = controller.player;
-    final seconds = value.clamp(0, player.duration.value.toDouble()).toInt();
+    final maxSec = controller.playerPool.durationSec.value > 0
+        ? controller.playerPool.durationSec.value
+        : player.duration.value;
+    final seconds = value.clamp(0, maxSec.toDouble()).toInt();
     player.seekPosition.value = seconds;
     _requestNativeSeekPreview(seconds);
   }
@@ -844,12 +843,15 @@ class _VideoPageState extends State<_VideoPage>
     if (player.isSeeking.value) {
       player.onSeekEnd();
     }
-    player.position.value = target.inSeconds;
-    unawaited(player.seekTo(target, isSeek: false));
+    // 真正 seek 走播放器池，避免再打到单例 setDataSource 路径
+    unawaited(controller.seekTo(target));
+    try {
+      player.position.value = target.inSeconds;
+    } catch (_) {}
 
     _bufferTimer?.cancel();
     _bufferTimer = Timer(const Duration(milliseconds: 350), () {
-      if (mounted && !player.isBuffering.value) {
+      if (mounted && !controller.playerPool.isBuffering.value) {
         setState(() => _showBuffering = false);
       }
     });
@@ -860,7 +862,10 @@ class _VideoPageState extends State<_VideoPage>
 
   void _onSeekEnd(double value) {
     final player = controller.player;
-    final seconds = value.clamp(0, player.duration.value.toDouble()).toInt();
+    final maxSec = controller.playerPool.durationSec.value > 0
+        ? controller.playerPool.durationSec.value
+        : player.duration.value;
+    final seconds = value.clamp(0, maxSec.toDouble()).toInt();
     player.seekPosition.value = seconds;
     _commitSeek(Duration(seconds: seconds));
   }
@@ -980,6 +985,8 @@ class _VideoPageState extends State<_VideoPage>
                           return const SizedBox.shrink();
                         }
 
+                        // 读 generation，池切换 active 时刷新 Video 绑定
+                        final _ = controller.playerPool.generation.value;
                         final videoController = controller.videoController;
 
                         if (!controller.ready.value ||
@@ -1395,8 +1402,14 @@ class _VideoPageState extends State<_VideoPage>
                         bottom: progressBottom,
                         child: Obx(() {
                           final player = controller.player;
-                          final duration = player.duration.value;
-                          final progress = player.progress;
+                          final pool = controller.playerPool;
+                          // 优先用池的进度（方案B真实播放源）
+                          final duration = pool.durationSec.value > 0
+                              ? pool.durationSec.value
+                              : player.duration.value;
+                          final progress = pool.activeBvid.value != null
+                              ? pool.positionSec.value
+                              : player.progress;
                           final buffered = player.buffered.value;
                           final danmakuOn =
                               player.enableShowDanmaku.value;
