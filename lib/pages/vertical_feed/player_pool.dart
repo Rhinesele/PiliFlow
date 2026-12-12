@@ -114,19 +114,13 @@ class VerticalFeedPlayerPool {
       opt['autosync'] = autosync;
     }
 
-    late final Player player;
-    // PiliFlow 的 media_kit 可能带 Player.create；失败则回退普通构造
-    try {
-      player = await Player.create(
-        configuration: PlayerConfiguration(options: opt),
-      );
-    } catch (_) {
-      try {
-        player = Player(configuration: PlayerConfiguration(options: opt));
-      } catch (_) {
-        player = Player();
-      }
-    }
+    // 与 PlPlayerController._initPlayer 保持一致：本仓库 media_kit 只有 Player.create
+    final player = await Player.create(
+      configuration: PlayerConfiguration(
+        logLevel: kDebugMode ? .warn : .error,
+        options: opt,
+      ),
+    );
 
     final vc = await VideoController.create(
       player,
@@ -136,12 +130,10 @@ class VerticalFeedPlayerPool {
       ),
     );
 
-    try {
-      player.setMediaHeader(
-        userAgent: BrowserUa.pc,
-        referer: HttpString.baseUrl,
-      );
-    } catch (_) {}
+    player.setMediaHeader(
+      userAgent: BrowserUa.pc,
+      referer: HttpString.baseUrl,
+    );
 
     return FeedPlayerSlot(player: player, videoController: vc);
   }
