@@ -237,6 +237,9 @@ class _VideoPageState extends State<_VideoPage>
     _indexWorker = ever(controller.currentIndex, (index) {
       if (index != widget.index) {
         _closeReplyReplyPanel();
+        if (mounted && _showPaused) {
+          setState(() => _showPaused = false);
+        }
         if (mounted) {
           setState(() {
             _panel = 0;
@@ -981,17 +984,16 @@ class _VideoPageState extends State<_VideoPage>
                     fit: StackFit.expand,
                     children: [
                       Obx(() {
-                        if (controller.currentIndex.value != widget.index) {
-                          return const SizedBox.shrink();
-                        }
-
-                        // 读 generation，池切换 active 时刷新 Video 绑定
+                        // B站式：本页用自己 bvid 的 VideoController 常驻挂载
+                        // 不要求 currentIndex==index 才构建，相邻页也可提前挂纹理
                         final _ = controller.playerPool.generation.value;
-                        final videoController = controller.videoController;
+                        final item = controller.videos[widget.index];
+                        final bvid = item.bvid;
+                        final videoController =
+                            controller.playerPool.controllerFor(bvid);
 
-                        if (!controller.ready.value ||
-                            videoController == null) {
-                          final cover = controller.currentItem?.cover;
+                        if (videoController == null) {
+                          final cover = item.cover;
                           if (cover != null && cover.isNotEmpty) {
                             return Stack(
                               fit: StackFit.expand,
@@ -1011,9 +1013,16 @@ class _VideoPageState extends State<_VideoPage>
                           return const SizedBox.shrink();
                         }
 
-                        final vw = controller.player.width ?? 0;
-                        final vh = controller.player.height ?? 0;
-                        final videoLandscape = vw > vh;
+                        final dims = controller.playerPool.dimsFor(bvid);
+                        final vw = dims.$1 ??
+                            controller.playerPool.activeWidth ??
+                            controller.player.width ??
+                            0;
+                        final vh = dims.$2 ??
+                            controller.playerPool.activeHeight ??
+                            controller.player.height ??
+                            0;
+                        final videoLandscape = vw > 0 && vh > 0 && vw > vh;
 
                         final video = Video(
                           controller: videoController,
