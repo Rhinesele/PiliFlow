@@ -8,6 +8,7 @@ import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/pages/common/common_controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/player_pool.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
@@ -95,9 +96,13 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   @override
   final ScrollController scrollController = ScrollController();
 
+  /// 详情页/弹幕等仍可能用到单例；竖屏画面与切页播放走 [playerPool]
   late final PlPlayerController player = PlPlayerController.getInstance();
 
-  VideoController? get videoController => player.videoController;
+  /// 方案B：最多 3 路 media_kit 预开池，消除每次 setDataSource 的卡顿
+  final VerticalFeedPlayerPool playerPool = VerticalFeedPlayerPool(maxSlots: 3);
+
+  VideoController? get videoController => playerPool.activeVideoController;
 
   int _freshIdx = 0;
   int _loadToken = 0;
@@ -122,7 +127,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   void onInit() {
     super.onInit();
     player.isVertical = true;
-    player.addStatusLister(_onPlayerStatus);
+    // 完成事件改由播放器池驱动，避免依赖单例 setDataSource
+    playerPool.onCompleted = () {
+      if (!_disposed) unawaited(_handleCompleted());
+    };
 
     final args = Get.arguments;
     if (args is Map) {
@@ -312,11 +320,6 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     unawaited(_prefetchAround(index));
 
     try {
-      // 有缓存时轻量切换，避免每次切页都强打断导致明显卡顿
-      if (!hasUrlCache) {
-        await player.pause(notify: false, isInterrupt: true);
-      }
-
       String? videoUrl;
       String? audioUrl;
       int? timeLength;
@@ -387,36 +390,66 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       final seekMs = _initialProgressMs;
       _initialProgressMs = null;
 
-      await player.setDataSource(
-        NetworkSource(videoSource: videoUrl, audioSource: audioUrl),
-        duration: timeLength == null
-            ? null
-            : Duration(milliseconds: timeLength),
-        isVertical: true,
-        aid: item.aid,
-        bvid: bvid,
-        cid: cid,
-        autoplay: true,
-        videoType: VideoType.ugc,
+      // ===== 方案B：用播放器池 activate，已预开的条目不再 setDataSource =====
+      final ok = await playerPool.activate(
+        bvid,
+        videoUrl: videoUrl,
+        audioUrl: audioUrl,
         width: vw,
         height: vh,
+        durationMs: timeLength,
         seekTo: seekMs != null && seekMs > 0
             ? Duration(milliseconds: seekMs)
             : null,
+        muted: muted.value,
       );
 
       if (_disposed || token != _loadToken) return;
 
-      ready.value = true;
-      if (muted.value) {
-        await player.setVolume(0, showIndicator: false);
+      if (!ok) {
+        error.value = '播放器打开失败';
+        return;
       }
-      await player.play();
+
+      ready.value = true;
+
+      // 同步预开相邻，并回收远离的槽
+      unawaited(_prepareAround(index));
     } catch (e) {
       if (!_disposed && token == _loadToken) {
         error.value = e.toString();
       }
     }
+  }
+
+  /// 预开相邻视频的解码器（真正的缓冲，不只是 URL）
+  Future<void> _prepareAround(int index) async {
+    final keep = <String>{};
+    final targets = <int>{
+      for (final i in [index - 1, index, index + 1, index + 2])
+        if (i >= 0 && i < videos.length) i,
+    };
+    for (final i in targets) {
+      final item = videos[i];
+      final bvid = item.bvid;
+      if (bvid == null || bvid.isEmpty) continue;
+      keep.add(bvid);
+      // 先确保 URL 在缓存
+      await _prefetchItem(item);
+      final cached = _urlCache[bvid];
+      if (cached == null) continue;
+      // 当前已在 activate 里处理，相邻才 prepare
+      if (i == index) continue;
+      unawaited(playerPool.prepare(
+        bvid: bvid,
+        videoUrl: cached.videoUrl,
+        audioUrl: cached.audioUrl,
+        width: cached.width,
+        height: cached.height,
+        durationMs: cached.timeLength,
+      ));
+    }
+    unawaited(playerPool.evictExcept(keep));
   }
 
   Future<void> _loadRelation(String bvid, int token) async {
@@ -754,23 +787,34 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   Future<void> toggleMute() async {
     muted.toggle();
-    await player.setVolume(muted.value ? 0 : 1, showIndicator: false);
+    await playerPool.setMuted(muted.value);
   }
 
   Future<void> togglePlayPause() async {
-    if (player.videoPlayerController == null) return;
-    if (player.playerStatus.isPlaying) {
-      await player.pause();
+    if (playerPool.activePlayer == null) return;
+    if (playerPool.isPlaying.value) {
+      await playerPool.pause();
     } else {
-      await player.play();
+      await playerPool.play();
     }
+  }
+
+  Future<void> seekTo(Duration d) async {
+    await playerPool.seek(d);
   }
 
   void disposePlayer() {
     if (_disposed) return;
     _disposed = true;
-    player.removeStatusLister(_onPlayerStatus);
-    player.dispose();
+    playerPool.onCompleted = null;
+    unawaited(playerPool.dispose());
+    // 竖屏退出时顺带停掉单例，避免回详情页串音
+    try {
+      player.removeStatusLister(_onPlayerStatus);
+    } catch (_) {}
+    try {
+      player.pause(notify: false, isInterrupt: true);
+    } catch (_) {}
   }
 
   @override
