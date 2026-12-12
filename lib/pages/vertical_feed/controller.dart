@@ -287,9 +287,11 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     final bvid = item.bvid;
     final cid = item.cid;
 
-    // 有缓存时不立刻 ready=false，减少切页黑屏闪一下
+    // 池里已有该路画面时不要 ready=false，避免相邻页已挂好的纹理被盖掉
     final hasUrlCache = bvid != null && _urlCache.containsKey(bvid);
-    if (!hasUrlCache) {
+    final hasPrepared = bvid != null &&
+        playerPool.controllerFor(bvid) != null;
+    if (!hasUrlCache && !hasPrepared) {
       ready.value = false;
     }
 
