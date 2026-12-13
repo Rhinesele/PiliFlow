@@ -247,10 +247,12 @@ class _VideoPageState extends State<_VideoPage>
             _seeking = false;
           });
           // 切视频时结束正在进行的拖动，并清除原播放器的预览状态。
-          if (controller.player.isSeeking.value) {
-            controller.player.onSeekEnd();
-          }
-          controller.player.showPreview.value = false;
+          try {
+            controller.player.isSeeking.value = false;
+            controller.player.showPreview.value = false;
+          } catch (_) {}
+          controller.clearFeedSeekPreview();
+          controller.player.videoShot = null;
         }
       }
     });
@@ -336,21 +338,28 @@ class _VideoPageState extends State<_VideoPage>
       SmartDialog.showToast('无法打开视频详情');
       return;
     }
-    final wasPlaying = controller.player.playerStatus.isPlaying;
-    // 进入详情页不主动暂停；返回竖屏后若进入前在播则继续播
+    final pool = controller.playerPool;
+    // 必须先停池，否则详情页单例再播 = 双声道
+    final wasPlaying = pool.isPlaying.value;
+    final progressMs = pool.positionSec.value * 1000;
+    unawaited(pool.pause());
+    unawaited(pool.setMuted(true));
+
     final nav = PageUtils.toVideoPage(
       aid: item?.aid,
       bvid: bvid,
       cid: cid,
       title: item?.title,
       cover: item?.cover,
-      progress: controller.player.positionInMilliseconds,
+      progress: progressMs,
     );
     if (nav != null) {
-      nav.then((_) {
+      nav.then((_) async {
         if (!mounted) return;
-        if (wasPlaying && !controller.player.playerStatus.isPlaying) {
-          controller.player.play();
+        // 回到竖屏：只恢复池，不要动详情页单例
+        await pool.setMuted(controller.muted.value);
+        if (wasPlaying) {
+          await pool.play();
         }
       });
     }
@@ -776,42 +785,39 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   void _requestNativeSeekPreview(int seconds) {
-    final player = controller.player;
-    if (!player.showSeekPreview) return;
+    if (!controller.player.showSeekPreview) return;
 
     _lastSeekPreviewSecond = seconds;
-    if (player.videoShot is Success<VideoShotData>) {
-      player.updatePreviewIndex(seconds);
+    controller.updateFeedPreviewIndex(seconds);
+
+    final shot = controller.feedVideoShot;
+    final bvid = controller.currentItem?.bvid;
+    if (shot is Success<VideoShotData> &&
+        controller.feedVideoShotBvid == bvid) {
       return;
     }
 
-    // 只在第一次拖动时加载原播放器的预览数据；加载完成后用最后一次
-    // 拖动位置更新帧索引，避免用户快速拖动时请求尚未完成而整段不显示。
-    if (player.videoShot != null || _seekPreviewLoadFuture != null) return;
-
-    final requestBvid = controller.currentItem?.bvid;
-    _seekPreviewLoadFuture = _loadNativeSeekPreview(player, requestBvid);
+    if (_seekPreviewLoadFuture != null) return;
+    _seekPreviewLoadFuture = _loadNativeSeekPreview(bvid);
   }
 
-  Future<void> _loadNativeSeekPreview(
-    PlPlayerController player,
-    String? requestBvid,
-  ) async {
+  Future<void> _loadNativeSeekPreview(String? requestBvid) async {
     try {
-      await player.getVideoShot();
-      if (!mounted ||
-          controller.currentItem?.bvid != requestBvid ||
-          !player.isSeeking.value) {
+      await controller.loadFeedVideoShot();
+      if (!mounted || controller.currentItem?.bvid != requestBvid) {
         return;
       }
-      if (player.videoShot is Success<VideoShotData>) {
-        player.updatePreviewIndex(_lastSeekPreviewSecond);
-      } else {
-        // 请求失败时清掉失败状态，下一次拖动可以重新加载。
-        player.videoShot = null;
+      if (controller.feedVideoShot is Success<VideoShotData>) {
+        // 复用原版 buildSeekPreviewWidget：把本片 shot 写回单例字段（仅预览用）
+        controller.player.videoShot = controller.feedVideoShot;
+        controller.player.updatePreviewIndex(_lastSeekPreviewSecond);
+        controller.updateFeedPreviewIndex(_lastSeekPreviewSecond);
       }
     } catch (_) {
-      player.videoShot = null;
+      if (controller.currentItem?.bvid == requestBvid) {
+        controller.clearFeedSeekPreview();
+        controller.player.videoShot = null;
+      }
     } finally {
       _seekPreviewLoadFuture = null;
     }
@@ -819,11 +825,11 @@ class _VideoPageState extends State<_VideoPage>
 
   void _onSeekStart(double value) {
     final player = controller.player;
-    final maxSec = controller.playerPool.durationSec.value > 0
-        ? controller.playerPool.durationSec.value
-        : player.duration.value;
-    final seconds = value.round().clamp(0, maxSec).toInt();
-    player.onSeekStart(seconds);
+    final maxSec = controller.currentDurationSec();
+    final seconds = value.round().clamp(0, maxSec > 0 ? maxSec : 1 << 30).toInt();
+    // 仅用于竖屏本地 seeking 状态，不污染详情页单例
+    player.isSeeking.value = true;
+    controller.feedSeekPreviewSec.value = seconds;
     _bufferTimer?.cancel();
     if (mounted) {
       setState(() => _seeking = true);
@@ -832,25 +838,21 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   void _onSeekUpdate(double value) {
-    final player = controller.player;
-    final maxSec = controller.playerPool.durationSec.value > 0
-        ? controller.playerPool.durationSec.value
-        : player.duration.value;
-    final seconds = value.clamp(0, maxSec.toDouble()).toInt();
-    player.seekPosition.value = seconds;
+    final maxSec = controller.currentDurationSec();
+    final seconds = value.clamp(0, (maxSec > 0 ? maxSec : 1 << 30).toDouble()).toInt();
+    controller.feedSeekPreviewSec.value = seconds;
     _requestNativeSeekPreview(seconds);
   }
 
   void _commitSeek(Duration target) {
     final player = controller.player;
-    if (player.isSeeking.value) {
-      player.onSeekEnd();
-    }
-    // 真正 seek 走播放器池，避免再打到单例 setDataSource 路径
-    unawaited(controller.seekTo(target));
     try {
-      player.position.value = target.inSeconds;
+      player.isSeeking.value = false;
+      player.showPreview.value = false;
     } catch (_) {}
+    controller.feedShowSeekPreview.value = false;
+    // 真正 seek 走播放器池
+    unawaited(controller.seekTo(target));
 
     _bufferTimer?.cancel();
     _bufferTimer = Timer(const Duration(milliseconds: 350), () {
@@ -864,44 +866,38 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   void _onSeekEnd(double value) {
-    final player = controller.player;
-    final maxSec = controller.playerPool.durationSec.value > 0
-        ? controller.playerPool.durationSec.value
-        : player.duration.value;
-    final seconds = value.clamp(0, maxSec.toDouble()).toInt();
-    player.seekPosition.value = seconds;
+    final maxSec = controller.currentDurationSec();
+    final seconds = value.clamp(0, (maxSec > 0 ? maxSec : 1 << 30).toDouble()).toInt();
+    controller.feedSeekPreviewSec.value = seconds;
     _commitSeek(Duration(seconds: seconds));
   }
 
   void _onProgressDragStart(ThumbDragDetails details) {
-    final player = controller.player;
-    player.onSeekStart(details.seconds);
     _bufferTimer?.cancel();
     if (mounted) {
       setState(() => _seeking = true);
     }
+    controller.feedSeekPreviewSec.value = details.seconds;
     _requestNativeSeekPreview(details.seconds);
   }
 
   void _onProgressDragUpdate(ThumbDragDetails details) {
-    final player = controller.player;
+    final maxSec = controller.currentDurationSec();
     final seconds = details.seconds
-        .clamp(0, player.duration.value)
+        .clamp(0, maxSec > 0 ? maxSec : 1 << 30)
         .toInt();
-    player.seekPosition.value = seconds;
+    controller.feedSeekPreviewSec.value = seconds;
     _requestNativeSeekPreview(seconds);
   }
 
   void _onProgressDragEnd() {
     // ProgressBar 的回调顺序是先 onDragEnd、再 onSeek。
-    // 因此这里不能提前结束 seek 状态或清除预览；
-    // 等 onSeek 调用 _commitSeek 后，再统一完成跳转和状态清理。
   }
 
   void _onProgressSeek(int milliseconds) {
-    final player = controller.player;
+    final maxSec = controller.currentDurationSec();
     final targetMs = milliseconds
-        .clamp(0, player.duration.value * 1000)
+        .clamp(0, (maxSec > 0 ? maxSec : 1 << 30) * 1000)
         .toInt();
     _commitSeek(Duration(milliseconds: targetMs));
   }
@@ -1391,7 +1387,7 @@ class _VideoPageState extends State<_VideoPage>
                                         borderRadius: BorderRadius.circular(6),
                                       ),
                                       child: Text(
-                                        '${_formatDuration(player.seekPosition.value)} / ${_formatDuration(player.duration.value)}',
+                                        '${_formatDuration(controller.feedSeekPreviewSec.value)} / ${_formatDuration(controller.currentDurationSec())}',
                                         style: const TextStyle(
                                           color: Colors.white,
                                           fontSize: 12,
@@ -1413,9 +1409,7 @@ class _VideoPageState extends State<_VideoPage>
                           final player = controller.player;
                           final pool = controller.playerPool;
                           // 优先用池的进度（方案B真实播放源）
-                          final duration = pool.durationSec.value > 0
-                              ? pool.durationSec.value
-                              : player.duration.value;
+                          final duration = controller.currentDurationSec();
                           final progress = pool.activeBvid.value != null
                               ? pool.positionSec.value
                               : player.progress;
@@ -1478,9 +1472,9 @@ class _VideoPageState extends State<_VideoPage>
                             ),
                             child: Slider(
                               min: 0,
-                              max: duration.toDouble(),
-                              value: (player.isSeeking.value
-                                      ? player.seekPosition.value
+                              max: (duration > 0 ? duration : 1).toDouble(),
+                              value: (_seeking
+                                      ? controller.feedSeekPreviewSec.value
                                       : progress)
                                   .clamp(0, duration)
                                   .toDouble(),
