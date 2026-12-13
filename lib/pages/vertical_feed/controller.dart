@@ -450,13 +450,23 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   }
 
   /// 预开相邻视频的解码器（真正的缓冲，不只是 URL）
+  ///
+  /// 池只有 maxSlots 路，预开目标多了会互相踢掉刚 open 好的槽，
+  /// 切条时又得重新 open + 重建纹理，所以按池容量来选邻居。
   Future<void> _prepareAround(int index) async {
-    final keep = <String>{};
-    final targets = <int>{
-      for (final i in [index - 1, index, index + 1, index + 2])
-        if (i >= 0 && i < videos.length) i,
+    final current = videos[index].bvid;
+    final keep = <String>{
+      if (current != null && current.isNotEmpty) current,
     };
+
+    // 前后各一个最常用；池更大时再多准备一条
+    final targets = <int>[index - 1, index + 1];
+    if (playerPool.maxSlots >= 4) {
+      targets.add(index + 2);
+    }
+
     for (final i in targets) {
+      if (i < 0 || i >= videos.length) continue;
       final item = videos[i];
       final bvid = item.bvid;
       if (bvid == null || bvid.isEmpty) continue;
@@ -465,8 +475,6 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       await _prefetchItem(item);
       final cached = _urlCache[bvid];
       if (cached == null) continue;
-      // 当前已在 activate 里处理，相邻才 prepare
-      if (i == index) continue;
       unawaited(playerPool.prepare(
         bvid: bvid,
         videoUrl: cached.videoUrl,
@@ -474,6 +482,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         width: cached.width,
         height: cached.height,
         durationMs: cached.timeLength,
+        keep: keep,
       ));
     }
     unawaited(playerPool.evictExcept(keep));
