@@ -31,6 +31,10 @@ class FeedPlayerSlot {
   /// 首帧预热任务；activate 前要先等它结束，避免 play/pause 互相打架
   Future<void>? priming;
 
+  /// 预热代号：activate 或换绑后 +1，作废仍在跑的预热，
+  /// 免得它把已经开播的画面按停
+  int primeGeneration = 0;
+
   void clearBinding() {
     bvid = null;
     videoUrl = null;
@@ -41,6 +45,7 @@ class FeedPlayerSlot {
     prepared = false;
     busy = false;
     priming = null;
+    primeGeneration++;
   }
 }
 
@@ -249,7 +254,8 @@ class VerticalFeedPlayerPool {
         await slot.player.pause();
       } catch (_) {}
       slot.prepared = true;
-      slot.priming = _primeFirstFrame(slot);
+      final primeGen = ++slot.primeGeneration;
+      slot.priming = _primeFirstFrame(slot, primeGen);
       _seedDuration(slot);
       generation.value++;
     } catch (e, st) {
@@ -282,7 +288,7 @@ class VerticalFeedPlayerPool {
   /// 预热首帧：短暂播到第一帧再暂停，让解码器就绪。
   /// 切过去时画面是连续的，不会先停一下再起播。
   /// 全程音量 0，不会出声；已经在播的槽直接跳过。
-  Future<void> _primeFirstFrame(FeedPlayerSlot slot) async {
+  Future<void> _primeFirstFrame(FeedPlayerSlot slot, int gen) async {
     final bvid = slot.bvid;
     if (bvid == null || _disposed) return;
     final sw = Stopwatch()..start();
@@ -297,8 +303,13 @@ class VerticalFeedPlayerPool {
           );
       // 期间可能已经被激活/换绑，别把正在播的画面按停
       if (_disposed || slot.bvid != bvid) return;
+      if (slot.primeGeneration != gen) return;
       if (activeBvid.value == bvid) return;
       await slot.player.pause();
+      if (slot.primeGeneration != gen) return;
+      if (activeBvid.value == bvid) return;
+      // 预热会把进度往前推一点，回到 0，切过去时从头播
+      await slot.player.seek(Duration.zero);
       await slot.player.setVolume(0);
       if (kDebugMode) {
         debugPrint('[vfeed] prime $bvid ${sw.elapsedMilliseconds}ms');
@@ -350,6 +361,8 @@ class VerticalFeedPlayerPool {
       );
       target.priming = null;
     }
+    // 作废仍在跑的预热，它后续的 pause/seek 会被代号检查挡掉
+    target.primeGeneration++;
 
     activeBvid.value = bvid;
     activeWidth = target.width;
