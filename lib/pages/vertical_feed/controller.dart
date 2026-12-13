@@ -4,6 +4,7 @@ import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/member.dart';
 import 'package:PiliPlus/http/video.dart';
+import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
@@ -32,6 +33,13 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   final videos = <RcmdVideoItemAppModel>[].obs;
   final currentIndex = 0.obs;
   final ready = false.obs;
+
+  /// 竖屏专用进度预览（不要用详情页单例的 videoShot，否则会串）
+  LoadingState<VideoShotData>? feedVideoShot;
+  String? feedVideoShotBvid;
+  final feedSeekPreviewSec = 0.obs;
+  final feedShowSeekPreview = false.obs;
+
   final loading = false.obs;
   final muted = false.obs;
   final error = RxnString();
@@ -277,6 +285,18 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     closePanel();
 
     currentIndex.value = index;
+    // 切条立刻清掉旧进度展示，防止串到上一条/详情页
+    if (playerPool.activeBvid.value != videos[index].bvid) {
+      playerPool.positionSec.value = 0;
+      // duration 等 activate 后写入；先置 0 避免显示错误片长
+      final cachedTl = _urlCache[videos[index].bvid]?.timeLength;
+      if (cachedTl != null && cachedTl > 0) {
+        playerPool.durationSec.value = (cachedTl / 1000).round();
+      } else {
+        playerPool.durationSec.value = 0;
+      }
+    }
+    clearFeedSeekPreview();
     liking.value = false;
     coining.value = false;
     faving.value = false;
@@ -413,6 +433,11 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         return;
       }
 
+      // 强制用本片 timelength，避免仍显示上一条 / 详情页时长
+      if (timeLength != null && timeLength > 0) {
+        playerPool.durationSec.value = (timeLength / 1000).round();
+      }
+      clearFeedSeekPreview();
       ready.value = true;
 
       // 同步预开相邻，并回收远离的槽
@@ -790,6 +815,62 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   Future<void> toggleMute() async {
     muted.toggle();
     await playerPool.setMuted(muted.value);
+  }
+
+
+  /// 当前视频时长（秒）：只用池 + URL 缓存，绝不用详情页单例 duration
+  int currentDurationSec() {
+    final poolD = playerPool.durationSec.value;
+    if (poolD > 0) return poolD;
+    final bvid = currentItem?.bvid;
+    if (bvid != null) {
+      final cached = _urlCache[bvid];
+      final tl = cached?.timeLength;
+      if (tl != null && tl > 0) {
+        return (tl / 1000).round();
+      }
+    }
+    final slotD = playerPool.activeSlot?.durationMs;
+    if (slotD != null && slotD > 0) {
+      return (slotD / 1000).round();
+    }
+    return 0;
+  }
+
+  int currentPositionSec() => playerPool.positionSec.value;
+
+  void clearFeedSeekPreview() {
+    feedVideoShot = null;
+    feedVideoShotBvid = null;
+    feedShowSeekPreview.value = false;
+    feedSeekPreviewSec.value = 0;
+  }
+
+  Future<void> loadFeedVideoShot() async {
+    final item = currentItem;
+    final bvid = item?.bvid;
+    final cid = item?.cid;
+    if (bvid == null || bvid.isEmpty || cid == null || cid <= 0) return;
+    if (feedVideoShotBvid == bvid && feedVideoShot is Success<VideoShotData>) {
+      return;
+    }
+    feedVideoShotBvid = bvid;
+    feedVideoShot = LoadingState.loading();
+    try {
+      final shot = await VideoHttp.videoshot(bvid: bvid, cid: cid);
+      if (currentItem?.bvid != bvid) return;
+      feedVideoShot = shot;
+    } catch (_) {
+      if (currentItem?.bvid == bvid) {
+        feedVideoShot = null;
+        feedVideoShotBvid = null;
+      }
+    }
+  }
+
+  void updateFeedPreviewIndex(int seconds) {
+    feedSeekPreviewSec.value = seconds;
+    feedShowSeekPreview.value = true;
   }
 
   Future<void> togglePlayPause() async {
