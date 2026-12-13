@@ -282,6 +282,9 @@ class VerticalFeedPlayerPool {
     activeHeight = target.height;
     if (target.durationMs != null && target.durationMs! > 0) {
       durationSec.value = (target.durationMs! / 1000).round();
+    } else {
+      // 没有缓存片长时先清 0，等 stream.duration；不要沿用上一条
+      durationSec.value = 0;
     }
 
     _bindActiveStreams(target.player);
