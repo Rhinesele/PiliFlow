@@ -130,7 +130,9 @@ class VerticalFeedPlayerPool {
     return FeedPlayerSlot(player: player, videoController: vc);
   }
 
-  Future<FeedPlayerSlot> _acquireFreeSlot({String? preferEvictExcept}) async {
+  /// 取一个可复用的槽；池满且都在忙、只剩当前播放槽时返回 null，
+  /// 由调用方放弃本次预开，避免把正在看的视频挤掉。
+  Future<FeedPlayerSlot?> _acquireFreeSlot({String? preferEvictExcept}) async {
     for (final s in _slots) {
       if (s.bvid == null && !s.busy) return s;
     }
@@ -140,19 +142,22 @@ class VerticalFeedPlayerPool {
       return s;
     }
     final active = activeBvid.value;
+    // 优先回收与本次 bvid 无关的空闲槽
     for (final s in _slots) {
       if (!s.busy && s.bvid != active && s.bvid != preferEvictExcept) {
         await _resetSlot(s);
         return s;
       }
     }
+    // 其次允许复用本次 bvid 自己的槽（URL 过期重新 open）
     for (final s in _slots) {
       if (!s.busy && s.bvid != active) {
         await _resetSlot(s);
         return s;
       }
     }
-    return _slots.first;
+    // 都 busy 或只有当前播放槽：不抢，交给下次
+    return null;
   }
 
   String _buildMediaUrl(String videoUrl, String? audioUrl) {
@@ -201,7 +206,7 @@ class VerticalFeedPlayerPool {
     }
 
     final slot = await _acquireFreeSlot(preferEvictExcept: bvid);
-    if (_disposed) return;
+    if (_disposed || slot == null) return;
 
     slot.busy = true;
     slot.bvid = bvid;
@@ -226,6 +231,7 @@ class VerticalFeedPlayerPool {
         await slot.player.pause();
       } catch (_) {}
       slot.prepared = true;
+      _seedDuration(slot);
       generation.value++;
     } catch (e, st) {
       if (kDebugMode) {
@@ -235,6 +241,23 @@ class VerticalFeedPlayerPool {
     } finally {
       slot.busy = false;
     }
+  }
+
+  /// open 完成后等媒体报出真实片长并写回槽位。
+  /// 这样相邻视频在滑过去之前就有时长，activate 不必盲读 state.duration。
+  void _seedDuration(FeedPlayerSlot slot) {
+    final bvid = slot.bvid;
+    if (bvid == null) return;
+    slot.player.stream.duration
+        .firstWhere((d) => d > Duration.zero)
+        .timeout(const Duration(seconds: 8), onTimeout: () => Duration.zero)
+        .then((d) {
+      if (_disposed || d <= Duration.zero || slot.bvid != bvid) return;
+      slot.durationMs = d.inMilliseconds;
+      if (activeBvid.value == bvid) {
+        durationSec.value = d.inSeconds;
+      }
+    }).catchError((_) {});
   }
 
   Future<bool> activate(
@@ -269,12 +292,19 @@ class VerticalFeedPlayerPool {
     if (height != null) target.height = height;
     if (durationMs != null) target.durationMs = durationMs;
 
-    for (final s in _slots) {
-      if (s.bvid == null || s.bvid == bvid || !s.prepared) continue;
-      try {
-        await s.player.pause();
-        await s.player.setVolume(0);
-      } catch (_) {}
+    final others = _slots.where(
+      (s) => s.bvid != null && s.bvid != bvid && s.prepared,
+    ).toList();
+    if (others.isNotEmpty) {
+      // 并发静音其它槽：连滑时串行 await 会明显拖慢起播
+      await Future.wait(
+        others.map((s) async {
+          try {
+            await s.player.pause();
+            await s.player.setVolume(0);
+          } catch (_) {}
+        }),
+      );
     }
 
     activeBvid.value = bvid;
@@ -287,7 +317,7 @@ class VerticalFeedPlayerPool {
       durationSec.value = 0;
     }
 
-    _bindActiveStreams(target.player);
+    _bindActiveStreams(target.player, knownDurationMs: target.durationMs);
 
     try {
       if (seekTo != null && seekTo > Duration.zero) {
@@ -319,7 +349,7 @@ class VerticalFeedPlayerPool {
     return true;
   }
 
-  void _bindActiveStreams(Player player) {
+  void _bindActiveStreams(Player player, {int? knownDurationMs}) {
     _bufSub?.cancel();
     _posSub?.cancel();
     _durSub?.cancel();
@@ -329,8 +359,11 @@ class VerticalFeedPlayerPool {
     try {
       isBuffering.value = player.state.buffering;
       positionSec.value = player.state.position.inSeconds;
-      final d = player.state.duration.inSeconds;
-      if (d > 0) durationSec.value = d;
+      // 片长只信已知值：同一个 Player 复用后 state.duration 可能还是
+      // 上一条视频的旧值，盲读会把旧片长写回界面
+      if (knownDurationMs != null && knownDurationMs > 0) {
+        durationSec.value = (knownDurationMs / 1000).round();
+      }
       isPlaying.value = player.state.playing;
     } catch (_) {}
 
