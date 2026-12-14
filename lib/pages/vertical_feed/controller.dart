@@ -963,6 +963,11 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     await playerPool.seek(d);
   }
 
+  Future<void> setPlaybackSpeed(double speed) async {
+    await player.setPlaybackSpeed(speed);
+    await playerPool.setSpeed(speed);
+  }
+
   void disposePlayer() {
     if (_disposed) return;
     _disposed = true;

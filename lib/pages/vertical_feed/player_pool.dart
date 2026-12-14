@@ -88,6 +88,15 @@ class VerticalFeedPlayerPool {
   StreamSubscription<bool>? _playSub;
   StreamSubscription<bool>? _completedSub;
 
+  final _positionCtrl = StreamController<Duration>.broadcast();
+  final _playingCtrl = StreamController<bool>.broadcast();
+  Duration _activePosition = Duration.zero;
+
+  /// 当前 active 播放器的位置/播放状态流（给弹幕等单例组件用）
+  Stream<Duration> get positionStream => _positionCtrl.stream;
+  Stream<bool> get playingStream => _playingCtrl.stream;
+  Duration get activePosition => _activePosition;
+
   void Function()? onCompleted;
 
   /// 当前被静音预播的 bvid（最多一条），切换/取消时回收
@@ -400,7 +409,10 @@ class VerticalFeedPlayerPool {
     if (s == null) return;
     final wasPrestarted = s.prestarted;
     s.prestarted = false;
-    if (wasPrestarted && !_disposed) generation.value++;
+    if (wasPrestarted) {
+      s.rendered = false;
+      if (!_disposed) generation.value++;
+    }
     if (s.state == FeedSlotState.active || activeBvid.value == id) return;
     try {
       await s.player.setVolume(0);
@@ -524,26 +536,34 @@ class VerticalFeedPlayerPool {
 
     try {
       isBuffering.value = player.state.buffering;
-      positionSec.value = player.state.position.inSeconds;
+      _activePosition = player.state.position;
+      positionSec.value = _activePosition.inSeconds;
+      if (!_positionCtrl.isClosed) _positionCtrl.add(_activePosition);
       // 片长只信已知值：同一个 Player 复用后 state.duration 可能还是
       // 上一条视频的旧值，盲读会把旧片长写回界面
       if (knownDurationMs != null && knownDurationMs > 0) {
         durationSec.value = (knownDurationMs / 1000).round();
       }
       isPlaying.value = player.state.playing;
+      if (!_playingCtrl.isClosed) _playingCtrl.add(isPlaying.value);
     } catch (_) {}
 
     _bufSub = player.stream.buffering.listen((v) {
       if (!_disposed) isBuffering.value = v;
     });
     _posSub = player.stream.position.listen((d) {
-      if (!_disposed) positionSec.value = d.inSeconds;
+      if (_disposed) return;
+      _activePosition = d;
+      positionSec.value = d.inSeconds;
+      if (!_positionCtrl.isClosed) _positionCtrl.add(d);
     });
     _durSub = player.stream.duration.listen((d) {
       if (!_disposed && d.inSeconds > 0) durationSec.value = d.inSeconds;
     });
     _playSub = player.stream.playing.listen((v) {
-      if (!_disposed) isPlaying.value = v;
+      if (_disposed) return;
+      isPlaying.value = v;
+      if (!_playingCtrl.isClosed) _playingCtrl.add(v);
     });
     _completedSub = player.stream.completed.listen((v) {
       if (!_disposed && v) onCompleted?.call();
@@ -618,5 +638,7 @@ class VerticalFeedPlayerPool {
     }
     _slots.clear();
     activeBvid.value = null;
+    if (!_positionCtrl.isClosed) await _positionCtrl.close();
+    if (!_playingCtrl.isClosed) await _playingCtrl.close();
   }
 }

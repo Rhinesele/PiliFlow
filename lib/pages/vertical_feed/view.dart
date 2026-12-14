@@ -20,6 +20,7 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:PiliPlus/pages/video/reply_new/view.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart'
@@ -453,7 +454,7 @@ class _VideoPageState extends State<_VideoPage>
           return SendDanmakuPanel(
             cid: cid,
             bvid: bvid,
-            progress: controller.player.positionInMilliseconds,
+            progress: controller.playerPool.activePosition.inMilliseconds,
             onSuccess: (danmakuModel) {
               // 复用播放器弹幕控制器：自己发的弹幕会带边框高亮
               controller.player.danmakuController?.addDanmaku(danmakuModel);
@@ -523,8 +524,9 @@ class _VideoPageState extends State<_VideoPage>
     try {
       sheet = miniScaffold.showBottomSheet(
         (context) {
-          final baseTheme = Theme.of(context);
-          final isDark = baseTheme.brightness == Brightness.dark;
+          Theme.of(context);
+          final baseTheme = ThemeUtils.theme;
+          final isDark = ThemeUtils.isDarkMode;
           final replyBackground =
               isDark ? const Color(0xFF1A1B20) : baseTheme.colorScheme.surface;
           final replyColorScheme = baseTheme.colorScheme.copyWith(
@@ -603,7 +605,7 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   Widget _buildSettingsPanel(ColorScheme scheme) {
-    final isDark = scheme.brightness == Brightness.dark;
+    final isDark = ThemeUtils.isDarkMode;
     final panelBg = isDark ? const Color(0xFF1C1C1E) : scheme.surface;
     final onPanel = isDark ? Colors.white : scheme.onSurface;
     final chipBg = isDark
@@ -673,7 +675,7 @@ class _VideoPageState extends State<_VideoPage>
                       color: selected ? scheme.primary : chipBg,
                       borderRadius: BorderRadius.circular(20),
                       child: InkWell(
-                        onTap: () => controller.player.setPlaybackSpeed(s),
+                        onTap: () => controller.setPlaybackSpeed(s),
                         borderRadius: BorderRadius.circular(20),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
@@ -754,7 +756,7 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   Widget _buildCoinPanel(ColorScheme scheme) {
-    final isDark = scheme.brightness == Brightness.dark;
+    final isDark = ThemeUtils.isDarkMode;
     final panelBg = isDark ? const Color(0xFF1C1C1E) : scheme.surface;
     final onPanel = isDark ? Colors.white : scheme.onSurface;
     final handleColor = onPanel.withValues(alpha: 0.24);
@@ -1137,23 +1139,8 @@ class _VideoPageState extends State<_VideoPage>
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              if (videoLandscape &&
-                                  cover != null &&
-                                  cover.isNotEmpty)
-                                Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    NetworkImgLayer(
-                                      src: cover,
-                                      width: double.infinity,
-                                      height: double.infinity,
-                                      type: ImageType.def,
-                                    ),
-                                    const ColoredBox(
-                                      color: Color(0x66000000),
-                                    ),
-                                  ],
-                                ),
+                              if (videoLandscape)
+                                const ColoredBox(color: Colors.black),
                               videoChild,
                               if (cover != null && cover.isNotEmpty)
                                 AnimatedOpacity(
@@ -1204,6 +1191,12 @@ class _VideoPageState extends State<_VideoPage>
                               isFullScreen: false,
                               isFileSource: false,
                               size: Size(width, height - danmakuTop),
+                              positionStream: controller.playerPool.positionStream,
+                              playingStream: controller.playerPool.playingStream,
+                              currentPosition: () =>
+                                  controller.playerPool.activePosition,
+                              currentPlaying: () =>
+                                  controller.playerPool.isPlaying.value,
                             ),
                           ),
                         );
@@ -1802,7 +1795,7 @@ class _VideoPageState extends State<_VideoPage>
                         curve: Curves.easeOutCubic,
                         child: Align(
                           alignment: Alignment.bottomCenter,
-                          child: _buildSettingsPanel(scheme),
+                          child: _buildSettingsPanel(ThemeUtils.theme.colorScheme),
                         ),
                       ),
                     ),
@@ -1816,7 +1809,7 @@ class _VideoPageState extends State<_VideoPage>
                         curve: Curves.easeOutCubic,
                         child: Align(
                           alignment: Alignment.bottomCenter,
-                          child: _buildCoinPanel(scheme),
+                          child: _buildCoinPanel(ThemeUtils.theme.colorScheme),
                         ),
                       ),
                     ),
@@ -1881,7 +1874,7 @@ class _CoinChoice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = scheme.brightness == Brightness.dark;
+    final isDark = ThemeUtils.isDarkMode;
     final bg = isDark
         ? const Color(0xFF3A3A3C)
         : scheme.surfaceContainerHighest;
@@ -2137,10 +2130,11 @@ class _CommentSheetState extends State<_CommentSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final baseTheme = Theme.of(context);
-
-    // 一级评论跟随当前浅色/深色主题。
-    final isDark = baseTheme.brightness == Brightness.dark;
+    // 保持对 Inherited Theme 的依赖，主题切换时能触发重建；
+    // 实际配色以 PiliPlus 全局当前主题为准。
+    Theme.of(context);
+    final baseTheme = ThemeUtils.theme;
+    final isDark = ThemeUtils.isDarkMode;
     final panelBackground =
         isDark ? const Color(0xFF1A1B20) : baseTheme.colorScheme.surface;
     final panelSurface = panelBackground;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
@@ -19,6 +20,10 @@ final bool isPipMode;
 final bool isFullScreen;
 final bool isFileSource;
 final Size size;
+final Stream<Duration>? positionStream;
+final Stream<bool>? playingStream;
+final Duration Function()? currentPosition;
+final bool Function()? currentPlaying;
 
 const PlDanmaku({
 super.key,
@@ -28,6 +33,10 @@ this.isPipMode = false,
 required this.isFullScreen,
 required this.isFileSource,
 required this.size,
+this.positionStream,
+this.playingStream,
+this.currentPosition,
+this.currentPlaying,
 });
 
 @override
@@ -43,6 +52,8 @@ late final PlDanmakuController _plDanmakuController;
 DanmakuController<DanmakuExtra>? _controller;
 
 Worker? _danmakuEnableWorker;
+StreamSubscription<Duration>? _positionSub;
+StreamSubscription<bool>? _playingSub;
 
 int latestAddedPosition = -1;
 
@@ -75,9 +86,20 @@ _danmakuEnableWorker = ever(
   },
 );
 
-playerController
-  ..addStatusLister(playerListener)
-  ..addPositionListener(videoPositionListen);
+if (widget.positionStream != null) {
+  _positionSub = widget.positionStream!.listen(videoPositionListen);
+  _playingSub = widget.playingStream?.listen((playing) {
+    playerListener(playing ? PlayerStatus.playing : PlayerStatus.paused);
+  });
+  final playing = widget.currentPlaying?.call();
+  if (playing != null) {
+    playerListener(playing ? PlayerStatus.playing : PlayerStatus.paused);
+  }
+} else {
+  playerController
+    ..addStatusLister(playerListener)
+    ..addPositionListener(videoPositionListen);
+}
 
 }
 
@@ -86,9 +108,10 @@ void _loadCurrentDanmaku() {
 if (widget.isFileSource) {
 _plDanmakuController.initFileDmIfNeeded();
 } else {
-final segmentIndex = DmUtils.calcSegment(
-playerController.positionInMilliseconds,
-);
+final posMs =
+    widget.currentPosition?.call()?.inMilliseconds ??
+        playerController.positionInMilliseconds;
+final segmentIndex = DmUtils.calcSegment(posMs);
 _plDanmakuController.queryDanmaku(segmentIndex);
 }
 }
@@ -131,7 +154,7 @@ if (!playerController.showDanmaku && !widget.isPipMode) {
   return;
 }
 
-if (!playerController.playerStatus.isPlaying) {
+if (!(widget.currentPlaying?.call() ?? playerController.playerStatus.isPlaying)) {
   return;
 }
 
@@ -207,9 +230,14 @@ void dispose() {
 _danmakuEnableWorker?.dispose();
 
 // 移除播放器监听
-playerController
-  ..removePositionListener(videoPositionListen)
-  ..removeStatusLister(playerListener);
+if (widget.positionStream != null) {
+  _positionSub?.cancel();
+  _playingSub?.cancel();
+} else {
+  playerController
+    ..removePositionListener(videoPositionListen)
+    ..removeStatusLister(playerListener);
+}
 
 _plDanmakuController.dispose();
 _controller = null;
