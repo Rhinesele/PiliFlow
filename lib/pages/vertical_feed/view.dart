@@ -8,6 +8,7 @@ import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
     show Mode, ReplyInfo;
 import 'package:PiliPlus/grpc/reply.dart';
 import 'package:PiliPlus/common/widgets/progress_bar/audio_video_progress_bar.dart';
+import 'package:PiliPlus/common/widgets/route_aware_mixin.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/models/common/image_type.dart';
@@ -39,7 +40,7 @@ class VerticalFeedPage extends StatefulWidget {
 }
 
 class _VerticalFeedPageState extends State<VerticalFeedPage>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, RouteAware, RouteAwareMixin {
   late final VerticalFeedController controller =
       Get.put(VerticalFeedController());
 
@@ -88,6 +89,13 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     if (offset.abs() < 0.05) {
       controller.cancelScrollHint();
     }
+  }
+
+  @override
+  void didPushNext() {
+    super.didPushNext();
+    // 进入作者主页、用户主页、视频详情等子页面时暂停，避免后台继续播放。
+    unawaited(controller.playerPool.pause());
   }
 
   @override

@@ -15,9 +15,8 @@ import 'package:PiliPlus/utils/extension/dimension_ext.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
-import 'package:PiliPlus/utils/storage.dart';
-import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -55,20 +54,28 @@ class VideoCardV extends StatelessWidget {
           }
         }
         if (cid != null) {
-          PageUtils.toVideoPage(
-            aid: videoItem.aid,
-            bvid: bvid,
-            cid: cid,
-            cover: videoItem.cover,
-            title: videoItem.title,
-            isVertical: isVertical &&
-                GStorage.setting.get(
-                  SettingBoxKey.directVerticalMode,
-                  defaultValue: false,
-                ) ==
-                true,
-            dimension: dimension,
-          );
+          // 带「竖屏」标志的视频直接进入竖屏 Feed，而不是普通详情页。
+          if (isVertical || dimension?.isVertical == true) {
+            Get.toNamed(
+              '/verticalFeed',
+              arguments: {
+                'aid': videoItem.aid ?? IdUtils.bv2av(bvid),
+                'bvid': bvid,
+                'cid': cid,
+                'title': videoItem.title,
+                'cover': videoItem.cover,
+              },
+            );
+          } else {
+            PageUtils.toVideoPage(
+              aid: videoItem.aid,
+              bvid: bvid,
+              cid: cid,
+              cover: videoItem.cover,
+              title: videoItem.title,
+              dimension: dimension,
+            );
+          }
         }
         break;
       // 动态
