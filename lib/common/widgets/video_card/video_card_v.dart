@@ -127,17 +127,6 @@ class VideoCardV extends StatelessWidget {
                             height: maxHeight,
                             borderRadius: const .vertical(top: .circular(12)),
                           ),
-                          if (videoItem.goto == 'av' && videoItem.isVertical)
-                            const Positioned(
-                              left: 7,
-                              bottom: 6,
-                              child: PBadge(
-                                text: '竖屏',
-                                size: .small,
-                                type: .secondary,
-                                isStack: false,
-                              ),
-                            ),
                           if (videoItem.duration > 0)
                             PBadge(
                               bottom: 6,
