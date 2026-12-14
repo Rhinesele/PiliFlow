@@ -20,13 +20,12 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:PiliPlus/pages/video/reply_new/view.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
-import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart'
     show buildSeekPreviewWidget;
 import 'package:fixnum/fixnum.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -524,9 +523,8 @@ class _VideoPageState extends State<_VideoPage>
     try {
       sheet = miniScaffold.showBottomSheet(
         (context) {
-          Theme.of(context);
-          final baseTheme = ThemeUtils.theme;
-          final isDark = ThemeUtils.isDarkMode;
+          final baseTheme = Theme.of(context);
+          final isDark = baseTheme.brightness == Brightness.dark;
           final replyBackground =
               isDark ? const Color(0xFF1A1B20) : baseTheme.colorScheme.surface;
           final replyColorScheme = baseTheme.colorScheme.copyWith(
@@ -605,7 +603,7 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   Widget _buildSettingsPanel(ColorScheme scheme) {
-    final isDark = ThemeUtils.isDarkMode;
+    final isDark = scheme.brightness == Brightness.dark;
     final panelBg = isDark ? const Color(0xFF1C1C1E) : scheme.surface;
     final onPanel = isDark ? Colors.white : scheme.onSurface;
     final chipBg = isDark
@@ -756,7 +754,7 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   Widget _buildCoinPanel(ColorScheme scheme) {
-    final isDark = ThemeUtils.isDarkMode;
+    final isDark = scheme.brightness == Brightness.dark;
     final panelBg = isDark ? const Color(0xFF1C1C1E) : scheme.surface;
     final onPanel = isDark ? Colors.white : scheme.onSurface;
     final handleColor = onPanel.withValues(alpha: 0.24);
@@ -1795,7 +1793,7 @@ class _VideoPageState extends State<_VideoPage>
                         curve: Curves.easeOutCubic,
                         child: Align(
                           alignment: Alignment.bottomCenter,
-                          child: _buildSettingsPanel(ThemeUtils.theme.colorScheme),
+                          child: _buildSettingsPanel(scheme),
                         ),
                       ),
                     ),
@@ -1809,7 +1807,7 @@ class _VideoPageState extends State<_VideoPage>
                         curve: Curves.easeOutCubic,
                         child: Align(
                           alignment: Alignment.bottomCenter,
-                          child: _buildCoinPanel(ThemeUtils.theme.colorScheme),
+                          child: _buildCoinPanel(scheme),
                         ),
                       ),
                     ),
@@ -1874,7 +1872,7 @@ class _CoinChoice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = ThemeUtils.isDarkMode;
+    final isDark = scheme.brightness == Brightness.dark;
     final bg = isDark
         ? const Color(0xFF3A3A3C)
         : scheme.surfaceContainerHighest;
@@ -2130,11 +2128,8 @@ class _CommentSheetState extends State<_CommentSheet> {
 
   @override
   Widget build(BuildContext context) {
-    // 保持对 Inherited Theme 的依赖，主题切换时能触发重建；
-    // 实际配色以 PiliPlus 全局当前主题为准。
-    Theme.of(context);
-    final baseTheme = ThemeUtils.theme;
-    final isDark = ThemeUtils.isDarkMode;
+    final baseTheme = Theme.of(context);
+    final isDark = baseTheme.brightness == Brightness.dark;
     final panelBackground =
         isDark ? const Color(0xFF1A1B20) : baseTheme.colorScheme.surface;
     final panelSurface = panelBackground;
