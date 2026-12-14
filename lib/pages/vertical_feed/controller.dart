@@ -114,6 +114,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   int _freshIdx = 0;
   int _loadToken = 0;
+  int _swipeHintIndex = -1;
   bool _disposed = false;
   bool _handlingCompletion = false;
 
@@ -283,6 +284,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     if (_disposed || index < 0 || index >= videos.length) return;
 
     closePanel();
+    _swipeHintIndex = -1;
 
     currentIndex.value = index;
     // 切条立刻清掉旧进度展示，防止串到上一条/详情页
@@ -335,11 +337,6 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     coined.value = _coinCache[bvid] ?? false;
     faved.value = _favCache[bvid] ?? false;
     followed.value = _followCache[bvid] ?? false;
-
-    unawaited(_loadRelation(bvid, token));
-    unawaited(_loadIntro(bvid, token));
-    unawaited(_loadOwnerInfo(item.owner?.mid, token));
-    unawaited(_prefetchAround(index));
 
     try {
       String? videoUrl;
@@ -440,6 +437,12 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       clearFeedSeekPreview();
       ready.value = true;
 
+      // 元数据与相邻 URL 预取放到起播之后，避免和首帧抢资源
+      unawaited(_loadRelation(bvid, token));
+      unawaited(_loadIntro(bvid, token));
+      unawaited(_loadOwnerInfo(item.owner?.mid, token));
+      unawaited(_prefetchAround(index));
+
       // 同步预开相邻，并回收远离的槽
       unawaited(_prepareAround(index));
     } catch (e) {
@@ -486,6 +489,64 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       ));
     }
     unawaited(playerPool.evictExcept(keep));
+  }
+
+  /// 视图在滚动超过当前页约 20% 时调用：提前准备并静音预播目标页。
+  void onPageScrollHint(int index) {
+    if (_disposed || index < 0 || index >= videos.length) return;
+    if (index == currentIndex.value) {
+      cancelScrollHint();
+      return;
+    }
+    if (_swipeHintIndex == index) return;
+    _swipeHintIndex = index;
+    final item = videos[index];
+    final bvid = item.bvid;
+    if (bvid == null || bvid.isEmpty) return;
+
+    final slot = playerPool.slotFor(bvid);
+    final cached = _urlCache[bvid];
+    if (slot != null && slot.isReady) {
+      final url = cached?.videoUrl ?? slot.videoUrl;
+      if (url == null || url.isEmpty) return;
+      unawaited(playerPool.prestart(
+        bvid: bvid,
+        videoUrl: url,
+        audioUrl: cached?.audioUrl ?? slot.audioUrl,
+        width: cached?.width ?? slot.width,
+        height: cached?.height ?? slot.height,
+        durationMs: cached?.timeLength ?? slot.durationMs,
+      ));
+      return;
+    }
+    unawaited(_prepareHint(index));
+  }
+
+  Future<void> _prepareHint(int index) async {
+    if (_disposed || index < 0 || index >= videos.length) return;
+    final item = videos[index];
+    final bvid = item.bvid;
+    if (bvid == null || bvid.isEmpty) return;
+    await _prefetchItem(item);
+    if (_disposed || _swipeHintIndex != index) return;
+    final cached = _urlCache[bvid];
+    if (cached == null) return;
+    await playerPool.prestart(
+      bvid: bvid,
+      videoUrl: cached.videoUrl,
+      audioUrl: cached.audioUrl,
+      width: cached.width,
+      height: cached.height,
+      durationMs: cached.timeLength,
+    );
+  }
+
+  /// 滑动取消/回到当前页：停掉不用的静音预播。
+  void cancelScrollHint() {
+    _swipeHintIndex = -1;
+    unawaited(playerPool.cancelPrestart(
+      keepBvid: currentItem?.bvid,
+    ));
   }
 
   Future<void> _loadRelation(String bvid, int token) async {

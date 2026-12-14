@@ -45,6 +45,8 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
 
   final PageController pageController = PageController();
 
+  double? _lastScrollPage;
+
   // 二级回复面板打开时，允许路由先处理 MiniScaffold 的 LocalHistoryEntry。
   final RxBool _replyPanelOpen = false.obs;
 
@@ -63,11 +65,35 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
         );
       }
     };
+    pageController.addListener(_onPageScroll);
+  }
+
+  void _onPageScroll() {
+    if (!pageController.hasClients) return;
+    final page = pageController.page;
+    if (page == null) return;
+    final last = _lastScrollPage;
+    _lastScrollPage = page;
+    final current = controller.currentIndex.value;
+    final offset = page - current;
+    if (last != null) {
+      final delta = page - last;
+      // 朝相邻页滚过约 20% 就提前静音预播，别等 onPageChanged 才解码
+      if (delta > 0 && offset > 0.2) {
+        controller.onPageScrollHint(current + 1);
+      } else if (delta < 0 && offset < -0.2) {
+        controller.onPageScrollHint(current - 1);
+      }
+    }
+    if (offset.abs() < 0.05) {
+      controller.cancelScrollHint();
+    }
   }
 
   @override
   void dispose() {
     controller.onCompleted = null;
+    pageController.removeListener(_onPageScroll);
     pageController.dispose();
     if (Get.isRegistered<VerticalFeedController>()) {
       Get.delete<VerticalFeedController>();
