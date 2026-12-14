@@ -252,7 +252,6 @@ class _VideoPageState extends State<_VideoPage>
 
   double? _previousSpeed;
   bool _speedBoostActive = false;
-  bool _showPaused = false;
   bool _showBuffering = false;
   Timer? _bufferTimer;
 
@@ -316,9 +315,6 @@ class _VideoPageState extends State<_VideoPage>
     _indexWorker = ever(controller.currentIndex, (index) {
       if (index != widget.index) {
         _closeReplyReplyPanel();
-        if (mounted && _showPaused) {
-          setState(() => _showPaused = false);
-        }
         if (mounted) {
           setState(() {
             _panel = 0;
@@ -365,13 +361,7 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   Future<void> _handleDoubleTap() async {
-    final wasPlaying = controller.playerPool.isPlaying.value;
-
     await controller.togglePlayPause();
-
-    if (!mounted) return;
-
-    setState(() => _showPaused = wasPlaying);
   }
 
   Future<void> _shareVideo() async {
@@ -534,33 +524,40 @@ class _VideoPageState extends State<_VideoPage>
       sheet = miniScaffold.showBottomSheet(
         (context) {
           final baseTheme = Theme.of(context);
-          const replyBackground = Color(0xFF1A1B20);
+          final isDark = baseTheme.brightness == Brightness.dark;
+          final replyBackground =
+              isDark ? const Color(0xFF1A1B20) : baseTheme.colorScheme.surface;
           final replyColorScheme = baseTheme.colorScheme.copyWith(
-            brightness: Brightness.dark,
             surface: replyBackground,
-            onSurface: Colors.white,
-            onSurfaceVariant: const Color(0xFFCACAD0),
-            outline: const Color(0xFF9A9AA0),
-            outlineVariant: const Color(0xFF29292D),
+            onSurface:
+                isDark ? Colors.white : baseTheme.colorScheme.onSurface,
+            onSurfaceVariant: isDark
+                ? const Color(0xFFCACAD0)
+                : baseTheme.colorScheme.onSurfaceVariant,
+            outline: isDark
+                ? const Color(0xFF9A9AA0)
+                : baseTheme.colorScheme.outline,
+            outlineVariant: isDark
+                ? const Color(0xFF29292D)
+                : baseTheme.colorScheme.outlineVariant,
+          );
+          final replyTextTheme = baseTheme.textTheme.apply(
+            bodyColor: replyColorScheme.onSurface,
+            displayColor: replyColorScheme.onSurface,
           );
 
-          // 二级回复继续使用原版页面组件，但固定为与一级评论一致的深色主题。
-          // 同时让“评论详情”标题继承纯白正文颜色。
+          // 二级回复跟随当前浅色/深色主题。
           return Theme(
             data: baseTheme.copyWith(
-              brightness: Brightness.dark,
               colorScheme: replyColorScheme,
               canvasColor: replyBackground,
               scaffoldBackgroundColor: replyBackground,
-              textTheme: baseTheme.textTheme.apply(
-                bodyColor: Colors.white,
-                displayColor: Colors.white,
-              ),
+              textTheme: replyTextTheme,
               primaryTextTheme: baseTheme.primaryTextTheme.apply(
-                bodyColor: Colors.white,
-                displayColor: Colors.white,
+                bodyColor: replyColorScheme.onSurface,
+                displayColor: replyColorScheme.onSurface,
               ),
-              dividerColor: const Color(0xFF29292D),
+              dividerColor: replyColorScheme.outlineVariant,
             ),
             child: VideoReplyReplyPanel(
               enableSlide: false,
@@ -605,16 +602,17 @@ class _VideoPageState extends State<_VideoPage>
     }
   }
 
-  static const Color _panelDarkBg = Color(0xFF1C1C1E);
-
-  Color _panelBg(ColorScheme scheme, Brightness brightness) =>
-      _panelDarkBg;
-
   Widget _buildSettingsPanel(ColorScheme scheme) {
-    const onPanel = Colors.white;
+    final isDark = scheme.brightness == Brightness.dark;
+    final panelBg = isDark ? const Color(0xFF1C1C1E) : scheme.surface;
+    final onPanel = isDark ? Colors.white : scheme.onSurface;
+    final chipBg = isDark
+        ? const Color(0xFF3A3A3C)
+        : scheme.surfaceContainerHighest;
+    final handleColor = onPanel.withValues(alpha: 0.24);
 
     return Material(
-      color: _panelDarkBg,
+      color: panelBg,
       elevation: 8,
       shadowColor: Colors.black54,
       borderRadius: const BorderRadius.vertical(
@@ -638,12 +636,12 @@ class _VideoPageState extends State<_VideoPage>
                     height: 4,
                     margin: const EdgeInsets.only(bottom: 14),
                     decoration: BoxDecoration(
-                      color: Colors.white24,
+                      color: handleColor,
                       borderRadius: BorderRadius.circular(4),
                     ),
                   ),
                 ),
-                const Text(
+                Text(
                   '播放设置',
                   style: TextStyle(
                     color: onPanel,
@@ -652,7 +650,7 @@ class _VideoPageState extends State<_VideoPage>
                   ),
                 ),
                 const SizedBox(height: 16),
-                const Align(
+                Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
                     '倍速',
@@ -672,9 +670,7 @@ class _VideoPageState extends State<_VideoPage>
                     final label = s == 1.0 ? '1.0x' : '${s}x';
 
                     return Material(
-                      color: selected
-                          ? scheme.primary
-                          : const Color(0xFF3A3A3C),
+                      color: selected ? scheme.primary : chipBg,
                       borderRadius: BorderRadius.circular(20),
                       child: InkWell(
                         onTap: () => controller.player.setPlaybackSpeed(s),
@@ -700,7 +696,7 @@ class _VideoPageState extends State<_VideoPage>
                   }).toList(),
                 ),
                 const SizedBox(height: 16),
-                const Align(
+                Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
                     '播放模式',
@@ -723,9 +719,7 @@ class _VideoPageState extends State<_VideoPage>
                     final selected = mode == e.$1;
 
                     return Material(
-                      color: selected
-                          ? scheme.primary
-                          : const Color(0xFF3A3A3C),
+                      color: selected ? scheme.primary : chipBg,
                       borderRadius: BorderRadius.circular(20),
                       child: InkWell(
                         onTap: () => controller.setPlayMode(e.$1),
@@ -760,10 +754,13 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   Widget _buildCoinPanel(ColorScheme scheme) {
-    const onPanel = Colors.white;
+    final isDark = scheme.brightness == Brightness.dark;
+    final panelBg = isDark ? const Color(0xFF1C1C1E) : scheme.surface;
+    final onPanel = isDark ? Colors.white : scheme.onSurface;
+    final handleColor = onPanel.withValues(alpha: 0.24);
 
     return Material(
-      color: _panelDarkBg,
+      color: panelBg,
       borderRadius: const BorderRadius.vertical(
         top: Radius.circular(16),
       ),
@@ -781,12 +778,12 @@ class _VideoPageState extends State<_VideoPage>
                   height: 4,
                   margin: const EdgeInsets.only(bottom: 16),
                   decoration: BoxDecoration(
-                    color: Colors.white24,
+                    color: handleColor,
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
               ),
-              const Text(
+              Text(
                 '投币',
                 style: TextStyle(
                   color: onPanel,
@@ -826,7 +823,7 @@ class _VideoPageState extends State<_VideoPage>
                 contentPadding: EdgeInsets.zero,
                 value: _coinAlsoLike,
                 activeColor: scheme.primary,
-                title: const Text(
+                title: Text(
                   '同时点赞',
                   style: TextStyle(color: onPanel),
                 ),
@@ -1114,15 +1111,22 @@ class _VideoPageState extends State<_VideoPage>
                               : BoxFit.cover,
                         );
 
+                        // 横屏视频用 AspectRatio 只占自己的画面带，
+                        // 不再让 Video 在全屏里 contain 出黑色上下边。
                         final videoChild = videoLandscape
-                            ? Transform.translate(
-                                offset: Offset(0, -height * 0.08),
-                                child: video,
+                            ? Center(
+                                child: Transform.translate(
+                                  offset: Offset(0, -height * 0.08),
+                                  child: AspectRatio(
+                                    aspectRatio: vw / vh,
+                                    child: video,
+                                  ),
+                                ),
                               )
                             : video;
 
-                        // 相邻页已 open 但还没开始播放时，纹理是黑的。
-                        // 用封面盖住，等成为当前页/静音预播时再淡出，避免切页拖动时下方出现黑块。
+                        // 相邻页已 open 但还没开始播放时纹理是黑的，用封面盖住；
+                        // 横屏视频的上下空白也用封面垫底，避免露出黑块。
                         // 读一下 activeBvid，激活切换时触发本 Obx 重建
                         final _ = controller.playerPool.activeBvid.value;
                         final showCover =
@@ -1133,6 +1137,23 @@ class _VideoPageState extends State<_VideoPage>
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
+                              if (videoLandscape &&
+                                  cover != null &&
+                                  cover.isNotEmpty)
+                                Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    NetworkImgLayer(
+                                      src: cover,
+                                      width: double.infinity,
+                                      height: double.infinity,
+                                      type: ImageType.def,
+                                    ),
+                                    const ColoredBox(
+                                      color: Color(0x66000000),
+                                    ),
+                                  ],
+                                ),
                               videoChild,
                               if (cover != null && cover.isNotEmpty)
                                 AnimatedOpacity(
@@ -1437,8 +1458,15 @@ class _VideoPageState extends State<_VideoPage>
                           );
                         }),
                       ),
-                      if (_showPaused)
-                        Center(
+                      Obx(() {
+                        final pool = controller.playerPool;
+                        final bvid = controller.videos[widget.index].bvid;
+                        final paused = controller.currentIndex.value == widget.index &&
+                            controller.ready.value &&
+                            pool.activeBvid.value == bvid &&
+                            !pool.isPlaying.value;
+                        if (!paused) return const SizedBox.shrink();
+                        return Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -1451,7 +1479,7 @@ class _VideoPageState extends State<_VideoPage>
                               const SizedBox(height: 8),
                               Obx(
                                 () => Text(
-                                  '${_formatPauseTime(controller.playerPool.positionSec.value)}/${_formatPauseTime(controller.currentDurationSec())}',
+                                  '${_formatPauseTime(pool.positionSec.value)}/${_formatPauseTime(controller.currentDurationSec())}',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 16,
@@ -1467,7 +1495,8 @@ class _VideoPageState extends State<_VideoPage>
                               ),
                             ],
                           ),
-                        ),
+                        );
+                      }),
                       if (_speedBoostActive)
                         Positioned(
                           top: 80,
@@ -1852,8 +1881,13 @@ class _CoinChoice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = scheme.brightness == Brightness.dark;
+    final bg = isDark
+        ? const Color(0xFF3A3A3C)
+        : scheme.surfaceContainerHighest;
+    final fg = isDark ? Colors.white : scheme.onSurface;
     return Material(
-      color: const Color(0xFF3A3A3C),
+      color: bg,
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
         onTap: onTap,
@@ -1870,7 +1904,7 @@ class _CoinChoice extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 label,
-                style: const TextStyle(color: Colors.white),
+                style: TextStyle(color: fg),
               ),
             ],
           ),
@@ -2105,46 +2139,45 @@ class _CommentSheetState extends State<_CommentSheet> {
   Widget build(BuildContext context) {
     final baseTheme = Theme.of(context);
 
-    // 一级评论固定使用深色主题，不跟随手机系统的浅色/深色切换。
-    // 与原版二级回复面板保持同一套深色底色。
-    // 一级评论的列表、卡片、弹出层不再使用偏灰的 surface 色。
-    const panelBackground = Color(0xFF1A1B20);
-    const panelSurface = Color(0xFF1A1B20);
-    const panelDivider = Color(0xFF29292D);
+    // 一级评论跟随当前浅色/深色主题。
+    final isDark = baseTheme.brightness == Brightness.dark;
+    final panelBackground =
+        isDark ? const Color(0xFF1A1B20) : baseTheme.colorScheme.surface;
+    final panelSurface = panelBackground;
+    final panelDivider = isDark
+        ? const Color(0xFF29292D)
+        : baseTheme.colorScheme.outlineVariant;
 
-    final darkScheme = ColorScheme.fromSeed(
-      seedColor: baseTheme.colorScheme.primary,
-      brightness: Brightness.dark,
-    ).copyWith(
-      primary: baseTheme.colorScheme.primary,
-      onPrimary: Colors.white,
-      secondary: baseTheme.colorScheme.secondary,
+    final panelScheme = baseTheme.colorScheme.copyWith(
       surface: panelBackground,
-      onSurface: Colors.white,
-      onSurfaceVariant: const Color(0xFFCACAD0),
-      outline: const Color(0xFF9A9AA0),
+      onSurface: isDark ? Colors.white : baseTheme.colorScheme.onSurface,
+      onSurfaceVariant: isDark
+          ? const Color(0xFFCACAD0)
+          : baseTheme.colorScheme.onSurfaceVariant,
+      outline:
+          isDark ? const Color(0xFF9A9AA0) : baseTheme.colorScheme.outline,
       outlineVariant: panelDivider,
     );
 
-    final darkTextTheme = baseTheme.textTheme.apply(
-      bodyColor: Colors.white,
-      displayColor: Colors.white,
+    final panelTextTheme = baseTheme.textTheme.apply(
+      bodyColor: panelScheme.onSurface,
+      displayColor: panelScheme.onSurface,
     );
 
-    final darkTheme = baseTheme.copyWith(
-      brightness: Brightness.dark,
-      colorScheme: darkScheme,
+    final panelTheme = baseTheme.copyWith(
+      brightness: isDark ? Brightness.dark : Brightness.light,
+      colorScheme: panelScheme,
       scaffoldBackgroundColor: panelBackground,
       canvasColor: panelBackground,
       cardColor: panelSurface,
       dividerColor: panelDivider,
-      textTheme: darkTextTheme,
+      textTheme: panelTextTheme,
       primaryTextTheme: baseTheme.primaryTextTheme.apply(
-        bodyColor: Colors.white,
-        displayColor: Colors.white,
+        bodyColor: panelScheme.onSurface,
+        displayColor: panelScheme.onSurface,
       ),
       iconTheme: baseTheme.iconTheme.copyWith(
-        color: Colors.white70,
+        color: panelScheme.onSurfaceVariant,
       ),
       dividerTheme: baseTheme.dividerTheme.copyWith(
         color: panelDivider,
@@ -2154,17 +2187,17 @@ class _CommentSheetState extends State<_CommentSheet> {
       ),
       dialogTheme: baseTheme.dialogTheme.copyWith(
         backgroundColor: panelSurface,
-        titleTextStyle: darkTextTheme.titleLarge?.copyWith(
-          color: Colors.white,
+        titleTextStyle: panelTextTheme.titleLarge?.copyWith(
+          color: panelScheme.onSurface,
         ),
-        contentTextStyle: darkTextTheme.bodyMedium?.copyWith(
-          color: Colors.white,
+        contentTextStyle: panelTextTheme.bodyMedium?.copyWith(
+          color: panelScheme.onSurface,
         ),
       ),
       popupMenuTheme: baseTheme.popupMenuTheme.copyWith(
         color: panelSurface,
-        textStyle: darkTextTheme.bodyMedium?.copyWith(
-          color: Colors.white,
+        textStyle: panelTextTheme.bodyMedium?.copyWith(
+          color: panelScheme.onSurface,
         ),
       ),
     );
@@ -2179,7 +2212,7 @@ class _CommentSheetState extends State<_CommentSheet> {
     // 评论项使用稳定 ID，配合 SuperSliverList 的 ListController，
     // 刷新/排序时尽量复用已有列表元素，减少整屏闪动。
     return Theme(
-      data: darkTheme,
+      data: panelTheme,
       child: Material(
         color: panelBackground,
         shape: panelShape,
@@ -2193,7 +2226,7 @@ class _CommentSheetState extends State<_CommentSheet> {
                   width: 36,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.28),
+                    color: panelScheme.onSurface.withValues(alpha: 0.28),
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
@@ -2209,7 +2242,7 @@ class _CommentSheetState extends State<_CommentSheet> {
                         alignment: Alignment.centerLeft,
                         child: TextButton(
                           style: TextButton.styleFrom(
-                            foregroundColor: darkScheme.primary,
+                            foregroundColor: panelScheme.primary,
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
                               vertical: 8,
@@ -2221,7 +2254,7 @@ class _CommentSheetState extends State<_CommentSheet> {
                           child: Text(
                             _mode == Mode.MAIN_LIST_HOT ? '最热' : '最新',
                             style: TextStyle(
-                              color: darkScheme.primary,
+                              color: panelScheme.primary,
                               fontSize: 13,
                             ),
                           ),
@@ -2232,8 +2265,8 @@ class _CommentSheetState extends State<_CommentSheet> {
                           child: Text(
                             '评论',
                             textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: panelScheme.onSurface,
                               fontSize: 16,
                               fontWeight: FontWeight.w600,
                             ),
@@ -2245,31 +2278,33 @@ class _CommentSheetState extends State<_CommentSheet> {
                         child: IconButton(
                           tooltip: '关闭评论',
                           onPressed: widget.onClose,
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.close,
-                            color: Colors.white70,
+                            color: panelScheme.onSurfaceVariant,
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const Divider(
+                Divider(
                   height: 1,
                   color: panelDivider,
                 ),
                 Expanded(
                   child: widget.aid <= 0
-                      ? const Center(
+                      ? Center(
                           child: Text(
                             '暂无视频信息',
-                            style: TextStyle(color: Colors.white70),
+                            style: TextStyle(
+                              color: panelScheme.onSurfaceVariant,
+                            ),
                           ),
                         )
                       : _initialLoading && _replies.isEmpty
                           ? Center(
                               child: CircularProgressIndicator(
-                                color: darkScheme.primary,
+                                color: panelScheme.primary,
                               ),
                             )
                           : _error != null && _replies.isEmpty
@@ -2279,8 +2314,8 @@ class _CommentSheetState extends State<_CommentSheet> {
                                     children: [
                                       Text(
                                         _error!,
-                                        style: const TextStyle(
-                                          color: Colors.white70,
+                                        style: TextStyle(
+                                          color: panelScheme.onSurfaceVariant,
                                         ),
                                         textAlign: TextAlign.center,
                                       ),
@@ -2362,8 +2397,8 @@ class _CommentSheetState extends State<_CommentSheet> {
               bottom: 16 + MediaQuery.paddingOf(context).bottom,
               child: FloatingActionButton(
                 heroTag: 'vf_reply_fab',
-                backgroundColor: darkScheme.primary,
-                foregroundColor: darkScheme.onPrimary,
+                backgroundColor: panelScheme.primary,
+                foregroundColor: panelScheme.onPrimary,
                 onPressed: () => widget.onReply?.call(),
                 child: const Icon(Icons.reply_rounded),
               ),
