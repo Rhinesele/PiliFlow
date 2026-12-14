@@ -312,7 +312,7 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   Future<void> _handleDoubleTap() async {
-    final wasPlaying = controller.player.playerStatus.isPlaying;
+    final wasPlaying = controller.playerPool.isPlaying.value;
 
     await controller.togglePlayPause();
 
@@ -792,6 +792,12 @@ class _VideoPageState extends State<_VideoPage>
     final duration = Duration(seconds: seconds);
     return '${duration.inMinutes}:'
         '${(duration.inSeconds % 60).toString().padLeft(2, '0')}';
+  }
+
+  String _formatPauseTime(int seconds) {
+    final d = Duration(seconds: seconds < 0 ? 0 : seconds);
+    return '${d.inMinutes.toString().padLeft(2, '0')}:'
+        '${(d.inSeconds % 60).toString().padLeft(2, '0')}';
   }
 
   String _formatFans(int n) {
@@ -1346,11 +1352,34 @@ class _VideoPageState extends State<_VideoPage>
                         }),
                       ),
                       if (_showPaused)
-                        const Center(
-                          child: Icon(
-                            Icons.pause_circle_filled,
-                            color: Colors.white70,
-                            size: 72,
+                        Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Image.asset(
+                                'assets/images/vertical_pause.webp',
+                                width: 96,
+                                height: 98,
+                                filterQuality: FilterQuality.medium,
+                              ),
+                              const SizedBox(height: 8),
+                              Obx(
+                                () => Text(
+                                  '${_formatPauseTime(controller.playerPool.positionSec.value)}/${_formatPauseTime(controller.currentDurationSec())}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                    shadows: [
+                                      Shadow(
+                                        color: Colors.black54,
+                                        blurRadius: 4,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       if (_speedBoostActive)
