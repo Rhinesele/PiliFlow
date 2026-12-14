@@ -335,15 +335,15 @@ class _VideoPageState extends State<_VideoPage>
 
   Future<void> _startFastPlayback() async {
     if (_speedBoostActive || !controller.ready.value) return;
-    if (!controller.player.playerStatus.isPlaying) return;
+    // 竖屏实际播放使用 playerPool，不能用详情页单例的状态判断
+    if (!controller.playerPool.isPlaying.value) return;
 
     _previousSpeed = controller.player.playbackSpeed;
     _speedBoostActive = true;
 
     if (mounted) setState(() {});
 
-    await controller.player.setPlaybackSpeed(3.0);
-    unawaited(controller.playerPool.setSpeed(3.0));
+    await controller.setPlaybackSpeed(3.0);
   }
 
   Future<void> _stopFastPlayback() async {
@@ -356,8 +356,7 @@ class _VideoPageState extends State<_VideoPage>
 
     if (mounted) setState(() {});
 
-    await controller.player.setPlaybackSpeed(speed);
-    unawaited(controller.playerPool.setSpeed(speed));
+    await controller.setPlaybackSpeed(speed);
   }
 
   Future<void> _handleDoubleTap() async {
@@ -1504,7 +1503,7 @@ class _VideoPageState extends State<_VideoPage>
                                 borderRadius: BorderRadius.circular(20),
                               ),
                               child: const Text(
-                                '3倍速中',
+                                '3.0倍速中',
                                 style: TextStyle(
                                   color: Colors.white,
                                   fontSize: 19,

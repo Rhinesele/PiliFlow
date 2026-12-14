@@ -169,6 +169,45 @@ class VideoCardV extends StatelessWidget {
 
   Widget content(BuildContext context) {
     final theme = Theme.of(context);
+    final tags = <Widget>[
+      if (videoItem.goto == 'bangumi')
+        PBadge(
+          text: videoItem.pgcBadge,
+          isStack: false,
+          size: .small,
+          type: .line_primary,
+          fontSize: 9,
+        ),
+      if (videoItem.rcmdReason != null)
+        PBadge(
+          text: videoItem.rcmdReason,
+          isStack: false,
+          size: .small,
+          type: .secondary,
+        ),
+      if (videoItem.goto == 'picture')
+        const PBadge(
+          text: '动态',
+          isStack: false,
+          size: .small,
+          type: .line_primary,
+          fontSize: 9,
+        ),
+      if (videoItem.isFollowed)
+        const PBadge(
+          text: '已关注',
+          isStack: false,
+          size: .small,
+          type: .secondary,
+        ),
+      if (videoItem.isVertical)
+        const PBadge(
+          text: '竖屏',
+          isStack: false,
+          size: .small,
+          type: .secondary,
+        ),
+    ];
     return Expanded(
       child: Padding(
         padding: const .fromLTRB(6, 5, 6, 5),
@@ -187,36 +226,18 @@ class VideoCardV extends StatelessWidget {
             Row(
               spacing: 2,
               children: [
-                if (videoItem.goto == 'bangumi')
-                  PBadge(
-                    text: videoItem.pgcBadge,
-                    isStack: false,
-                    size: .small,
-                    type: .line_primary,
-                    fontSize: 9,
-                  ),
-                if (videoItem.rcmdReason != null)
-                  PBadge(
-                    text: videoItem.rcmdReason,
-                    isStack: false,
-                    size: .small,
-                    type: .secondary,
-                  ),
-                if (videoItem.goto == 'picture')
-                  const PBadge(
-                    text: '动态',
-                    isStack: false,
-                    size: .small,
-                    type: .line_primary,
-                    fontSize: 9,
-                  ),
-                if (videoItem.isFollowed)
-                  const PBadge(
-                    text: '已关注',
-                    isStack: false,
-                    size: .small,
-                    type: .secondary,
-                  ),
+                for (var i = 0; i < tags.length; i++) ...[
+                  if (i > 0)
+                    Text(
+                      'I',
+                      style: TextStyle(
+                        fontSize: theme.textTheme.labelSmall?.fontSize,
+                        height: 1.2,
+                        color: theme.colorScheme.outline,
+                      ),
+                    ),
+                  tags[i],
+                ],
                 Expanded(
                   flex: 1,
                   child: Text(
