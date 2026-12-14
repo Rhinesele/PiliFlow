@@ -28,6 +28,8 @@ jobs:
 
       - name: Set and Extract version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: lib/scripts/build.ps1
 
       - name: Apply Patch
@@ -44,7 +46,7 @@ jobs:
         continue-on-error: true
 
       - name: Rename DMG
-        run: mv PiliPlus*.dmg PiliPlus_macos_${{ env.version }}.dmg
+        run: mv PiliPlus*.dmg PiliFlow_macos_${{ env.version }}.dmg
 
       - name: Release
         if: ${{ github.event.inputs.tag != '' }}
@@ -53,11 +55,11 @@ jobs:
           tag_name: ${{ github.event.inputs.tag }}
           name: ${{ github.event.inputs.tag }}
           files: |
-            PiliPlus_macos_*.dmg
+            PiliFlow_macos_*.dmg
 
       - name: Upload macos release
         uses: actions/upload-artifact@v7
         with:
           archive: false
           name: macOS-release
-          path: PiliPlus_macos_*.dmg
+          path: PiliFlow_macos_*.dmg

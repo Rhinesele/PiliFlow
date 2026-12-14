@@ -42,7 +42,7 @@ on:
                 type: boolean
 
             tag:
-                description: "tag"
+                description: "tag（留空则自动使用版本号）"
                 required: false
                 default: ""
                 type: string
@@ -148,6 +148,8 @@ jobs:
             - name: Set and Extract version
               if: ${{ github.event_name == 'workflow_dispatch' }}
               shell: pwsh
+              env:
+                  GH_TOKEN: ${{ github.token }}
               run: lib/scripts/build.ps1 android
 
             - name: Flutter Build Release Apk
@@ -163,38 +165,38 @@ jobs:
               run: |
                   for file in build/app/outputs/flutter-apk/app-*-release.apk; do
                     abi=$(echo "$file" | sed -E 's|.*app-(.*)-release\.apk|\1|')
-                    mv "$file" "PiliPlus_android_${{ env.version }}_${abi}.apk"
+                    mv "$file" "PiliFlow_android_${{ env.version }}_${abi}.apk"
                   done
               shell: bash
 
             - name: Release
-              if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '' }}
+              if: ${{ github.event_name == 'workflow_dispatch' }}
               uses: softprops/action-gh-release@v3
               with:
-                  tag_name: ${{ github.event.inputs.tag }}
-                  name: ${{ github.event.inputs.tag }}
-                  files: PiliPlus_android_*.apk
+                  tag_name: ${{ github.event.inputs.tag || env.version }}
+                  name: ${{ github.event.inputs.tag || env.version }}
+                  files: PiliFlow_android_*.apk
 
             - name: 上传
               uses: actions/upload-artifact@v7
               with:
                   archive: false
                   name: Android_arm64-v8a
-                  path: PiliPlus_android_*_arm64-v8a.apk
+                  path: PiliFlow_android_*_arm64-v8a.apk
 
             - name: 上传
               uses: actions/upload-artifact@v7
               with:
                   archive: false
                   name: Android_armeabi-v7a
-                  path: PiliPlus_android_*_armeabi-v7a.apk
+                  path: PiliFlow_android_*_armeabi-v7a.apk
 
             - name: 上传
               uses: actions/upload-artifact@v7
               with:
                   archive: false
                   name: Android_x86_64
-                  path: PiliPlus_android_*_x86_64.apk
+                  path: PiliFlow_android_*_x86_64.apk
 
     ios:
         if: ${{ (github.event_name == 'pull_request' && github.repository == 'bggRGjQaUbCoE/PiliPlus') || github.event.inputs.build_ios == 'true' }}
