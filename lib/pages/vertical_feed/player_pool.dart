@@ -40,6 +40,9 @@ class FeedPlayerSlot {
   /// 是否被滚动提示静音预播中（还没成为 active）
   bool prestarted = false;
 
+  /// 是否已经真正出过画面（播放/预播过），用于决定是否还盖封面
+  bool rendered = false;
+
   /// 每次换绑/重置 +1，异步 open/seek 完成后校验，作废过期操作
   int opId = 0;
 
@@ -56,6 +59,7 @@ class FeedPlayerSlot {
     error = null;
     state = FeedSlotState.idle;
     prestarted = false;
+    rendered = false;
     opId++;
   }
 }
@@ -118,6 +122,8 @@ class VerticalFeedPlayerPool {
 
   bool isPrestarted(String? bvid) =>
       bvid != null && _prestartBvid == bvid && (slotFor(bvid)?.prestarted ?? false);
+
+  bool hasRendered(String? bvid) => slotFor(bvid)?.rendered ?? false;
 
   VideoController? get activeVideoController => activeSlot?.videoController;
 
@@ -371,6 +377,8 @@ class VerticalFeedPlayerPool {
 
     _prestartBvid = bvid;
     slot.prestarted = true;
+    slot.rendered = true;
+    generation.value++;
     try {
       await slot.player.setVolume(0);
       await slot.player.play();
@@ -390,7 +398,9 @@ class VerticalFeedPlayerPool {
     if (id == null) return;
     final s = slotFor(id);
     if (s == null) return;
+    final wasPrestarted = s.prestarted;
     s.prestarted = false;
+    if (wasPrestarted && !_disposed) generation.value++;
     if (s.state == FeedSlotState.active || activeBvid.value == id) return;
     try {
       await s.player.setVolume(0);
@@ -447,6 +457,7 @@ class VerticalFeedPlayerPool {
       }
     }
 
+    target.rendered = true;
     activeBvid.value = bvid;
     target.state = FeedSlotState.active;
     activeWidth = target.width;

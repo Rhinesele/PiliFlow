@@ -57,6 +57,13 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 面板打开时锁定竖滑；切页时强制关闭，避免评论区闪现
   final panelOpen = false.obs;
 
+  /// 顶部固定的「播放设置」按钮点击计数，当前页监听到后打开设置面板
+  final settingsMenuRequest = 0.obs;
+
+  void openSettingsMenu() {
+    settingsMenuRequest.value++;
+  }
+
   final Map<
       String,
       ({

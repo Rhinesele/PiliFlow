@@ -119,31 +119,77 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
           backgroundColor: Colors.black,
           body: controller.videos.isEmpty
               ? _loadingOrError()
-              : PageView.builder(
-                  controller: pageController,
-                  scrollDirection: Axis.vertical,
-                  allowImplicitScrolling: true,
-                  physics: panelOpen
-                      ? const NeverScrollableScrollPhysics()
-                      : const PageScrollPhysics(),
-                  itemCount: controller.videos.length,
-                  onPageChanged: (index) {
-                    controller.closePanel();
-                    unawaited(controller.playIndex(index));
-                    if (index >= controller.videos.length - 3) {
-                      unawaited(controller.loadMore());
-                    }
-                  },
-                  itemBuilder: (context, index) {
-                    final item = controller.videos[index];
-                    return _VideoPage(
-                      key: ValueKey(item.bvid ?? item.aid),
-                      controller: controller,
-                      index: index,
-                      title: item.title ?? '',
-                      replyPanelOpen: _replyPanelOpen,
-                    );
-                  },
+              : Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    PageView.builder(
+                      controller: pageController,
+                      scrollDirection: Axis.vertical,
+                      allowImplicitScrolling: true,
+                      physics: panelOpen
+                          ? const NeverScrollableScrollPhysics()
+                          : const PageScrollPhysics(),
+                      itemCount: controller.videos.length,
+                      onPageChanged: (index) {
+                        controller.closePanel();
+                        unawaited(controller.playIndex(index));
+                        if (index >= controller.videos.length - 3) {
+                          unawaited(controller.loadMore());
+                        }
+                      },
+                      itemBuilder: (context, index) {
+                        final item = controller.videos[index];
+                        return _VideoPage(
+                          key: ValueKey(item.bvid ?? item.aid),
+                          controller: controller,
+                          index: index,
+                          title: item.title ?? '',
+                          replyPanelOpen: _replyPanelOpen,
+                        );
+                      },
+                    ),
+                    // 顶部按钮固定在 PageView 外层，滑动切页时不跟着页面走
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: SafeArea(
+                        child: Row(
+                          children: [
+                            IconButton(
+                              tooltip: '返回',
+                              onPressed: () {
+                                if (controller.panelOpen.value) {
+                                  controller.panelOpen.value = false;
+                                  return;
+                                }
+                                if (Navigator.of(context).canPop()) {
+                                  Navigator.of(context).pop();
+                                } else {
+                                  Get.back();
+                                }
+                              },
+                              icon: const Icon(
+                                Icons.arrow_back_ios_new_rounded,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                            ),
+                            const Spacer(),
+                            IconButton(
+                              tooltip: '播放设置',
+                              onPressed: controller.openSettingsMenu,
+                              icon: const Icon(
+                                Icons.more_vert,
+                                color: Colors.white,
+                                size: 26,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
         ),
       );
@@ -202,6 +248,7 @@ class _VideoPageState extends State<_VideoPage>
   Worker? _panelWorker;
   Worker? _indexWorker;
   Worker? _bufferWorker;
+  Worker? _settingsWorker;
 
   double? _previousSpeed;
   bool _speedBoostActive = false;
@@ -257,6 +304,12 @@ class _VideoPageState extends State<_VideoPage>
         if (_panel != 0 && mounted) {
           setState(() => _panel = 0);
         }
+      }
+    });
+
+    _settingsWorker = ever(controller.settingsMenuRequest, (_) {
+      if (mounted && controller.currentIndex.value == widget.index) {
+        _showSettingsMenu();
       }
     });
 
@@ -939,6 +992,7 @@ class _VideoPageState extends State<_VideoPage>
     _panelWorker?.dispose();
     _indexWorker?.dispose();
     _bufferWorker?.dispose();
+    _settingsWorker?.dispose();
     _bufferTimer?.cancel();
     _bufferPulse.dispose();
 
@@ -1060,14 +1114,46 @@ class _VideoPageState extends State<_VideoPage>
                               : BoxFit.cover,
                         );
 
-                        if (!videoLandscape) {
-                          return IgnorePointer(child: video);
-                        }
+                        final videoChild = videoLandscape
+                            ? Transform.translate(
+                                offset: Offset(0, -height * 0.08),
+                                child: video,
+                              )
+                            : video;
+
+                        // 相邻页已 open 但还没开始播放时，纹理是黑的。
+                        // 用封面盖住，等成为当前页/静音预播时再淡出，避免切页拖动时下方出现黑块。
+                        // 读一下 activeBvid，激活切换时触发本 Obx 重建
+                        final _ = controller.playerPool.activeBvid.value;
+                        final showCover =
+                            !controller.playerPool.hasRendered(bvid);
+                        final cover = item.cover;
 
                         return IgnorePointer(
-                          child: Transform.translate(
-                            offset: Offset(0, -height * 0.08),
-                            child: video,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              videoChild,
+                              if (cover != null && cover.isNotEmpty)
+                                AnimatedOpacity(
+                                  opacity: showCover ? 1 : 0,
+                                  duration: const Duration(milliseconds: 160),
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      NetworkImgLayer(
+                                        src: cover,
+                                        width: double.infinity,
+                                        height: double.infinity,
+                                        type: ImageType.def,
+                                      ),
+                                      const ColoredBox(
+                                        color: Color(0x33000000),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
                           ),
                         );
                       }),
@@ -1745,47 +1831,6 @@ class _VideoPageState extends State<_VideoPage>
                 );
               }),
 
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: SafeArea(
-                  child: Row(
-                    children: [
-                      IconButton(
-                        tooltip: '返回',
-                        onPressed: () {
-                          if (_panel != 0) {
-                            _closePanel();
-                            return;
-                          }
-
-                          if (Navigator.of(context).canPop()) {
-                            Navigator.of(context).pop();
-                          } else {
-                            Get.back();
-                          }
-                        },
-                        icon: const Icon(
-                          Icons.arrow_back_ios_new_rounded,
-                          color: Colors.white,
-                          size: 22,
-                        ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        tooltip: '播放设置',
-                        onPressed: _showSettingsMenu,
-                        icon: const Icon(
-                          Icons.more_vert,
-                          color: Colors.white,
-                          size: 26,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
               ],
             ),
         );
