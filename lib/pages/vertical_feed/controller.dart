@@ -13,6 +13,7 @@ import 'package:PiliPlus/pages/vertical_feed/player_pool.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
@@ -128,6 +129,15 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   bool _disposed = false;
   bool _handlingCompletion = false;
 
+  Worker? _audioPlayWorker;
+  Worker? _audioBufferWorker;
+  bool _audioServiceAttached = false;
+  Future<void>? Function()? _savedOnPlay;
+  Future<void>? Function()? _savedOnPause;
+  Future<void>? Function(Duration position)? _savedOnSeek;
+  void Function()? _savedOnSkipToNext;
+  void Function()? _savedOnSkipToPrevious;
+
   bool get isLogin => Accounts.main.isLogin;
 
   RcmdVideoItemAppModel? get currentItem {
@@ -152,6 +162,15 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     playerPool.onCompleted = () {
       if (!_disposed) unawaited(_handleCompleted());
     };
+    _audioPlayWorker = ever(
+      playerPool.isPlaying,
+      (_) => _syncAudioPlayback(),
+    );
+    _audioBufferWorker = ever(
+      playerPool.isBuffering,
+      (_) => _syncAudioPlayback(),
+    );
+    attachAudioService();
 
     final args = Get.arguments;
     if (args is Map) {
@@ -449,6 +468,8 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       }
       clearFeedSeekPreview();
       ready.value = true;
+      _syncAudioMedia();
+      _syncAudioPlayback();
 
       // 元数据与相邻 URL 预取放到起播之后，避免和首帧抢资源
       unawaited(_loadRelation(bvid, token));
@@ -601,6 +622,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         final name = response.owner?.name;
         if (name != null && name.isNotEmpty) {
           ownerName.value = name;
+          _syncAudioMedia();
         }
         final mid = response.owner?.mid;
         if (mid != null && mid > 0) {
@@ -977,6 +999,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   void disposePlayer() {
     if (_disposed) return;
     _disposed = true;
+    _audioPlayWorker?.dispose();
+    _audioBufferWorker?.dispose();
+    detachAudioService();
+    videoPlayerServiceHandler?.onVerticalFeedDispose();
     playerPool.onCompleted = null;
     unawaited(playerPool.dispose());
     // 竖屏退出时顺带停掉单例，避免回详情页串音
@@ -993,5 +1019,92 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     disposePlayer();
     scrollController.dispose();
     super.onClose();
+  }
+
+  /// 竖屏成为当前页面时接管系统媒体通知
+  void attachAudioService() {
+    final handler = videoPlayerServiceHandler;
+    if (handler == null) return;
+    if (!_audioServiceAttached) {
+      _savedOnPlay = handler.onPlay;
+      _savedOnPause = handler.onPause;
+      _savedOnSeek = handler.onSeek;
+      _savedOnSkipToNext = handler.onSkipToNext;
+      _savedOnSkipToPrevious = handler.onSkipToPrevious;
+      _audioServiceAttached = true;
+    }
+    handler.setVerticalFeedActive(true);
+    handler.onPlay = () async {
+      await playerPool.play();
+      _syncAudioPlayback();
+    };
+    handler.onPause = () async {
+      await playerPool.pause();
+      _syncAudioPlayback();
+    };
+    handler.onSeek = (position) async {
+      await playerPool.seek(position);
+      _syncAudioPlayback();
+    };
+    handler.onSkipToNext = _skipToNext;
+    handler.onSkipToPrevious = _skipToPrevious;
+    _syncAudioMedia();
+    _syncAudioPlayback();
+  }
+
+  /// 竖屏上方打开了子页面时把通知控制权交还给子页面/全局逻辑
+  void detachAudioService() {
+    final handler = videoPlayerServiceHandler;
+    if (handler == null) return;
+    if (_audioServiceAttached) {
+      handler.onPlay = _savedOnPlay;
+      handler.onPause = _savedOnPause;
+      handler.onSeek = _savedOnSeek;
+      handler.onSkipToNext = _savedOnSkipToNext;
+      handler.onSkipToPrevious = _savedOnSkipToPrevious;
+      _audioServiceAttached = false;
+    }
+    handler.setVerticalFeedActive(false);
+  }
+
+  void _skipToNext() {
+    final next = currentIndex.value + 1;
+    if (next < videos.length) unawaited(playIndex(next));
+  }
+
+  void _skipToPrevious() {
+    final previous = currentIndex.value - 1;
+    if (previous >= 0) unawaited(playIndex(previous));
+  }
+
+  void _syncAudioMedia() {
+    if (!_audioServiceAttached) return;
+    final handler = videoPlayerServiceHandler;
+    final item = currentItem;
+    if (handler == null || item == null) return;
+    final bvid = item.bvid;
+    if (bvid == null || bvid.isEmpty) return;
+    final owner = item.owner.name;
+    final slotDuration = playerPool.activeSlot?.durationMs;
+    final durationMs = slotDuration ??
+        (item.duration > 0 ? item.duration * 1000 : null);
+    handler.onVerticalFeedChange(
+      bvid: bvid,
+      title: item.title,
+      artist: owner != null && owner.isNotEmpty ? owner : ownerName.value,
+      cover: item.cover,
+      durationMs: durationMs,
+    );
+  }
+
+  void _syncAudioPlayback() {
+    final handler = videoPlayerServiceHandler;
+    if (handler == null) return;
+    handler.onVerticalFeedPlayback(
+      playing: playerPool.isPlaying.value,
+      buffering: playerPool.isBuffering.value,
+      position: playerPool.activePosition,
+      speed: 1.0,
+    );
   }
 }

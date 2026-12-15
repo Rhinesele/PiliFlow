@@ -52,6 +52,80 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
   static final List<MediaItem> _item = [];
   bool enableBackgroundPlay = Pref.enableBackgroundPlay;
 
+  static const _verticalItemPrefix = 'vertical:';
+  MediaItem? _verticalItem;
+  bool verticalFeedActive = false;
+
+  bool get _verticalItemIsCurrent =>
+      _verticalItem != null && mediaItem.value?.id == _verticalItem!.id;
+
+  void setVerticalFeedActive(bool active) {
+    verticalFeedActive = active;
+  }
+
+  /// 竖屏切换视频时更新通知栏/媒体会话
+  void onVerticalFeedChange({
+    required String bvid,
+    required String title,
+    String? artist,
+    String? cover,
+    int? durationMs,
+  }) {
+    if (!enableBackgroundPlay) return;
+    final item = MediaItem(
+      id: '$_verticalItemPrefix$bvid',
+      title: title,
+      artist: artist,
+      duration: durationMs != null && durationMs > 0
+          ? Duration(milliseconds: durationMs)
+          : null,
+      artUri: cover == null || cover.isEmpty
+          ? null
+          : Uri.parse(ImageUtils.safeThumbnailUrl(cover)),
+    );
+    _verticalItem = item;
+    _item
+      ..removeWhere((e) => e.id.startsWith(_verticalItemPrefix))
+      ..add(item);
+    setMediaItem(item);
+  }
+
+  /// 竖屏播放状态同步到通知栏
+  void onVerticalFeedPlayback({
+    required bool playing,
+    required bool buffering,
+    required Duration position,
+    double speed = 1.0,
+  }) {
+    if (!_verticalItemIsCurrent) return;
+    onUpdateState(
+      playing ? PlayerStatus.playing : PlayerStatus.paused,
+      buffering,
+      false,
+      position: position,
+      speed: speed,
+    );
+  }
+
+  /// 离开竖屏页时移除其媒体条目，恢复下方页面（如详情页）的通知
+  void onVerticalFeedDispose() {
+    if (!enableBackgroundPlay) return;
+    final item = _verticalItem;
+    _verticalItem = null;
+    if (item != null) {
+      _item.removeWhere((e) => e.id == item.id);
+    }
+    if (verticalFeedActive) return;
+    if (_item.isNotEmpty) {
+      setMediaItem(_item.last);
+      playbackState.add(
+        playbackState.value.copyWith(processingState: .ready, playing: false),
+      );
+    } else {
+      clear();
+    }
+  }
+
   Future<void>? Function()? onPlay;
   Future<void>? Function()? onPause;
   Future<void>? Function(Duration position)? onSeek;
@@ -231,7 +305,7 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     String? artist,
     String? cover,
   }) {
-    if (!enableBackgroundPlay) return;
+    if (!enableBackgroundPlay || verticalFeedActive) return;
     // if (kDebugMode) {
     //   debugPrint('当前调用栈为：');
     //   debugPrint(StackTrace.current);
@@ -322,6 +396,12 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
 
     if (_item.isNotEmpty) {
       _item.removeWhere((item) => item.id.endsWith(herotag));
+    }
+    // 竖屏当前接管通知栏时不把状态改回暂停，通知内容保持竖屏视频。
+    if (verticalFeedActive) {
+      final item = _verticalItem;
+      if (item != null) setMediaItem(item);
+      return;
     }
     if (_item.isNotEmpty) {
       setMediaItem(_item.last);

@@ -103,6 +103,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
   @override
   void didPushNext() {
     super.didPushNext();
+    controller.detachAudioService();
     if (controller.skipNextRoutePause) {
       controller.skipNextRoutePause = false;
       _resumeAfterRoute = false;
@@ -120,6 +121,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
   @override
   void didPopNext() {
     super.didPopNext();
+    controller.attachAudioService();
     // 从作者/用户主页返回后，如果离开前正在播放，就自动继续播放。
     if (_resumeAfterRoute) {
       _resumeAfterRoute = false;
@@ -450,6 +452,8 @@ class _VideoPageState extends State<_VideoPage>
     unawaited(pool.pause());
     unawaited(pool.setMuted(true));
 
+    // 详情页期间由详情页接管通知栏
+    controller.detachAudioService();
     controller.skipNextRoutePause = true;
     final nav = PageUtils.toVideoPage(
       aid: item?.aid,
@@ -473,9 +477,11 @@ class _VideoPageState extends State<_VideoPage>
         if (wasPlaying) {
           await pool.play();
         }
+        controller.attachAudioService();
       });
     } else {
       controller.skipNextRoutePause = false;
+      controller.attachAudioService();
     }
   }
 
@@ -1081,6 +1087,9 @@ class _VideoPageState extends State<_VideoPage>
           body: Stack(
             fit: StackFit.expand,
             children: [
+              const Positioned.fill(
+                child: ColoredBox(color: Colors.black),
+              ),
               Positioned.fill(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -1127,6 +1136,8 @@ class _VideoPageState extends State<_VideoPage>
                                   width: double.infinity,
                                   height: double.infinity,
                                   type: ImageType.def,
+                                  getPlaceHolder: () =>
+                                      const ColoredBox(color: Colors.black),
                                 ),
                                 const ColoredBox(
                                   color: Color(0x33000000),
@@ -1197,6 +1208,8 @@ class _VideoPageState extends State<_VideoPage>
                                         width: double.infinity,
                                         height: double.infinity,
                                         type: ImageType.def,
+                                        getPlaceHolder: () =>
+                                            const ColoredBox(color: Colors.black),
                                       ),
                                       const ColoredBox(
                                         color: Color(0x33000000),
