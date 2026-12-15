@@ -99,14 +99,12 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
 
   // 离开竖屏页去子页面时是否正在播放；回来时只恢复原本就在播放的视频。
   bool _resumeAfterRoute = false;
-  // 打开详情页时由本页自己处理暂停和回来后的进度同步，不走通用路由暂停。
-  bool _skipNextRoutePause = false;
 
   @override
   void didPushNext() {
     super.didPushNext();
-    if (_skipNextRoutePause) {
-      _skipNextRoutePause = false;
+    if (controller.skipNextRoutePause) {
+      controller.skipNextRoutePause = false;
       _resumeAfterRoute = false;
       unawaited(controller.playerPool.pause());
       return;
@@ -452,7 +450,7 @@ class _VideoPageState extends State<_VideoPage>
     unawaited(pool.pause());
     unawaited(pool.setMuted(true));
 
-    _skipNextRoutePause = true;
+    controller.skipNextRoutePause = true;
     final nav = PageUtils.toVideoPage(
       aid: item?.aid,
       bvid: bvid,
@@ -463,7 +461,7 @@ class _VideoPageState extends State<_VideoPage>
     );
     if (nav != null) {
       nav.then((_) async {
-        _skipNextRoutePause = false;
+        controller.skipNextRoutePause = false;
         if (!mounted) return;
         // 详情页回来后，把详情页的最新进度带回竖屏池。
         final detailMs = controller.player.positionInMilliseconds;
@@ -477,7 +475,7 @@ class _VideoPageState extends State<_VideoPage>
         }
       });
     } else {
-      _skipNextRoutePause = false;
+      controller.skipNextRoutePause = false;
     }
   }
 
