@@ -1126,25 +1126,6 @@ class _VideoPageState extends State<_VideoPage>
                             controller.playerPool.controllerFor(bvid);
 
                         if (videoController == null) {
-                          final cover = item.cover;
-                          if (cover != null && cover.isNotEmpty) {
-                            return Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                NetworkImgLayer(
-                                  src: cover,
-                                  width: double.infinity,
-                                  height: double.infinity,
-                                  type: ImageType.def,
-                                  getPlaceHolder: () =>
-                                      const ColoredBox(color: Colors.black),
-                                ),
-                                const ColoredBox(
-                                  color: Color(0x33000000),
-                                ),
-                              ],
-                            );
-                          }
                           return const SizedBox.shrink();
                         }
 
@@ -1181,14 +1162,6 @@ class _VideoPageState extends State<_VideoPage>
                               )
                             : video;
 
-                        // 相邻页已 open 但还没开始播放时纹理是黑的，用封面盖住；
-                        // 横屏视频的上下空白也用封面垫底，避免露出黑块。
-                        // 读一下 activeBvid，激活切换时触发本 Obx 重建
-                        final _ = controller.playerPool.activeBvid.value;
-                        final showCover =
-                            !controller.playerPool.hasRendered(bvid);
-                        final cover = item.cover;
-
                         return IgnorePointer(
                           child: Stack(
                             fit: StackFit.expand,
@@ -1196,27 +1169,6 @@ class _VideoPageState extends State<_VideoPage>
                               if (videoLandscape)
                                 const ColoredBox(color: Colors.black),
                               videoChild,
-                              if (cover != null && cover.isNotEmpty)
-                                AnimatedOpacity(
-                                  opacity: showCover ? 1 : 0,
-                                  duration: const Duration(milliseconds: 160),
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      NetworkImgLayer(
-                                        src: cover,
-                                        width: double.infinity,
-                                        height: double.infinity,
-                                        type: ImageType.def,
-                                        getPlaceHolder: () =>
-                                            const ColoredBox(color: Colors.black),
-                                      ),
-                                      const ColoredBox(
-                                        color: Color(0x33000000),
-                                      ),
-                                    ],
-                                  ),
-                                ),
                             ],
                           ),
                         );
@@ -1576,6 +1528,7 @@ class _VideoPageState extends State<_VideoPage>
                       const SizedBox.shrink(),
                       if (_seeking && controller.player.showSeekPreview)
                         Positioned(
+                          key: const ValueKey('vertical-feed-seek-preview'),
                           left: 0,
                           right: 0,
                           bottom: progressBottom + 32,
@@ -1621,6 +1574,7 @@ class _VideoPageState extends State<_VideoPage>
                           ),
                         ),
                       Positioned(
+                        key: const ValueKey('vertical-feed-progress'),
                         left: 12,
                         right: 12,
                         bottom: progressBottom,

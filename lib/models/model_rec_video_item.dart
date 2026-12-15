@@ -1,6 +1,20 @@
 import 'package:PiliPlus/models/model_owner.dart';
 import 'package:PiliPlus/models/model_video.dart';
 
+final _rcmdReasonSeparator = RegExp(r'\s*[|｜丨]\s*');
+
+bool _hasVerticalReason(String? reason) =>
+    reason != null && _rcmdReasonSeparator.split(reason).contains('竖屏');
+
+String? _normalizeRcmdReason(String? reason) {
+  if (reason == null) return null;
+  final parts = _rcmdReasonSeparator
+      .split(reason)
+      .where((e) => e.isNotEmpty && e != '竖屏')
+      .toList();
+  return parts.isEmpty ? null : parts.join(' | ');
+}
+
 abstract class BaseRcmdVideoItemModel extends BaseVideoItemModel {
   String? goto;
   String? uri;
@@ -37,7 +51,8 @@ class RcmdVideoItemModel extends BaseRcmdVideoItemModel {
       final height = dimension['height'];
       if (width is num && height is num) isVertical = height > width;
     }
-    isVertical = isVertical || rcmdReason == '竖屏';
+    isVertical = isVertical || _hasVerticalReason(rcmdReason);
+    rcmdReason = _normalizeRcmdReason(rcmdReason);
   }
 
   // @override

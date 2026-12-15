@@ -15,6 +15,7 @@ import 'package:PiliPlus/utils/extension/dimension_ext.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
@@ -54,8 +55,9 @@ class VideoCardV extends StatelessWidget {
           }
         }
         if (cid != null) {
-          // 带「竖屏」标志的视频直接进入竖屏 Feed，而不是普通详情页。
-          if (isVertical || dimension?.isVertical == true) {
+          final vertical = isVertical || dimension?.isVertical == true;
+          // 开启「直接进入竖屏模式」时，带竖屏标志的视频才进入竖屏 Feed。
+          if (Pref.directVerticalMode && vertical) {
             Get.toNamed(
               '/verticalFeed',
               arguments: {
@@ -73,6 +75,7 @@ class VideoCardV extends StatelessWidget {
               cid: cid,
               cover: videoItem.cover,
               title: videoItem.title,
+              isVertical: vertical,
               dimension: dimension,
             );
           }

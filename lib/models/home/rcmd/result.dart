@@ -5,6 +5,20 @@ import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/parse_string.dart';
 import 'package:PiliPlus/utils/extension/dimension_ext.dart';
 
+final _rcmdReasonSeparator = RegExp(r'\s*[|｜丨]\s*');
+
+bool _hasVerticalReason(String? reason) =>
+    reason != null && _rcmdReasonSeparator.split(reason).contains('竖屏');
+
+String? _normalizeRcmdReason(String? reason) {
+  if (reason == null) return null;
+  final parts = _rcmdReasonSeparator
+      .split(reason)
+      .where((e) => e.isNotEmpty && e != '竖屏')
+      .toList();
+  return parts.isEmpty ? null : parts.join(' | ');
+}
+
 class RcmdVideoItemAppModel extends BaseRcmdVideoItemModel {
   int? get id => aid;
   String? talkBack;
@@ -32,11 +46,11 @@ class RcmdVideoItemAppModel extends BaseRcmdVideoItemModel {
       final height = playerArgs['height'] ?? playerArgs['player_height'];
       if (width is num && height is num) isVertical = height > width;
     }
-    isVertical = isVertical || rcmdReason == '竖屏';
+    isVertical = isVertical || _hasVerticalReason(rcmdReason);
     if (json['uri'] is String) {
       isVertical = isVertical || (json['uri'] as String).isVerticalFromUri;
     }
-    if (rcmdReason == '竖屏') rcmdReason = null;
+    rcmdReason = _normalizeRcmdReason(rcmdReason);
     //     json['bottom_rcmd_reason'] ??
     //     json['top_rcmd_reason'];
     if (rcmdReason != null && rcmdReason!.contains('赞')) {
