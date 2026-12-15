@@ -143,6 +143,8 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   void onInit() {
     super.onInit();
     player.isVertical = true;
+    // 每次进入竖屏都以保存的弹幕开关为准，避免沿用其他页面遗留的临时状态
+    player.enableShowDanmaku.value = Pref.enableShowDanmaku;
     // 完成事件改由播放器池驱动，避免依赖单例 setDataSource
     playerPool.onCompleted = () {
       if (!_disposed) unawaited(_handleCompleted());
@@ -222,10 +224,11 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         case VerticalFeedPlayMode.autoNext:
           await _playNextVideo();
         case VerticalFeedPlayMode.loopCurrent:
-          await player.seekTo(Duration.zero);
-          if (!_disposed) await player.play();
+          // 竖屏实际播放走 playerPool，不能改单例 player 的进度。
+          await playerPool.seek(Duration.zero);
+          if (!_disposed) await playerPool.play();
         case VerticalFeedPlayMode.stop:
-          await player.pause();
+          await playerPool.pause();
       }
     } catch (_) {
     } finally {

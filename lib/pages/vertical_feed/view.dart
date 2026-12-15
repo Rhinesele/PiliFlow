@@ -21,6 +21,8 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:PiliPlus/pages/video/reply_new/view.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart'
@@ -41,8 +43,8 @@ class VerticalFeedPage extends StatefulWidget {
 
 class _VerticalFeedPageState extends State<VerticalFeedPage>
     with AutomaticKeepAliveClientMixin, RouteAware, RouteAwareMixin {
-  late final VerticalFeedController controller =
-      Get.put(VerticalFeedController());
+  late final String _controllerTag;
+  late final VerticalFeedController controller;
 
   final PageController pageController = PageController();
 
@@ -57,6 +59,10 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
   @override
   void initState() {
     super.initState();
+    // 每次进入竖屏都使用独立的控制器，避免从详情页再次进入时复用旧进度、
+    // 旧列表和旧播放器池。
+    _controllerTag = 'vertical_feed_${identityHashCode(this)}';
+    controller = Get.put(VerticalFeedController(), tag: _controllerTag);
     controller.onCompleted = (index) {
       if (pageController.hasClients) {
         pageController.animateToPage(
@@ -91,11 +97,36 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     }
   }
 
+  // 离开竖屏页去子页面时是否正在播放；回来时只恢复原本就在播放的视频。
+  bool _resumeAfterRoute = false;
+  // 打开详情页时由本页自己处理暂停和回来后的进度同步，不走通用路由暂停。
+  bool _skipNextRoutePause = false;
+
   @override
   void didPushNext() {
     super.didPushNext();
-    // 进入作者主页、用户主页、视频详情等子页面时暂停，避免后台继续播放。
-    unawaited(controller.playerPool.pause());
+    if (_skipNextRoutePause) {
+      _skipNextRoutePause = false;
+      _resumeAfterRoute = false;
+      unawaited(controller.playerPool.pause());
+      return;
+    }
+    // 进入作者主页、评论区用户主页等子页面时暂停，避免后台继续播放。
+    final wasPlaying = controller.playerPool.isPlaying.value;
+    _resumeAfterRoute = wasPlaying;
+    if (wasPlaying) {
+      unawaited(controller.playerPool.pause());
+    }
+  }
+
+  @override
+  void didPopNext() {
+    super.didPopNext();
+    // 从作者/用户主页返回后，如果离开前正在播放，就自动继续播放。
+    if (_resumeAfterRoute) {
+      _resumeAfterRoute = false;
+      unawaited(controller.playerPool.play());
+    }
   }
 
   @override
@@ -103,8 +134,8 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     controller.onCompleted = null;
     pageController.removeListener(_onPageScroll);
     pageController.dispose();
-    if (Get.isRegistered<VerticalFeedController>()) {
-      Get.delete<VerticalFeedController>();
+    if (Get.isRegistered<VerticalFeedController>(tag: _controllerTag)) {
+      Get.delete<VerticalFeedController>(tag: _controllerTag);
     }
     super.dispose();
   }
@@ -417,10 +448,11 @@ class _VideoPageState extends State<_VideoPage>
     final pool = controller.playerPool;
     // 必须先停池，否则详情页单例再播 = 双声道
     final wasPlaying = pool.isPlaying.value;
-    final progressMs = pool.positionSec.value * 1000;
+    final progressMs = pool.activePosition.inMilliseconds;
     unawaited(pool.pause());
     unawaited(pool.setMuted(true));
 
+    _skipNextRoutePause = true;
     final nav = PageUtils.toVideoPage(
       aid: item?.aid,
       bvid: bvid,
@@ -431,13 +463,21 @@ class _VideoPageState extends State<_VideoPage>
     );
     if (nav != null) {
       nav.then((_) async {
+        _skipNextRoutePause = false;
         if (!mounted) return;
+        // 详情页回来后，把详情页的最新进度带回竖屏池。
+        final detailMs = controller.player.positionInMilliseconds;
         // 回到竖屏：只恢复池，不要动详情页单例
         await pool.setMuted(controller.muted.value);
+        if (detailMs > 0) {
+          await pool.seek(Duration(milliseconds: detailMs));
+        }
         if (wasPlaying) {
           await pool.play();
         }
       });
+    } else {
+      _skipNextRoutePause = false;
     }
   }
 
@@ -1715,8 +1755,12 @@ class _VideoPageState extends State<_VideoPage>
                                     borderRadius: BorderRadius.circular(20),
                                     child: InkWell(
                                       onTap: () {
-                                        player.enableShowDanmaku.value =
-                                            !danmakuOn;
+                                        final value = !danmakuOn;
+                                        player.enableShowDanmaku.value = value;
+                                        GStorage.setting.put(
+                                          SettingBoxKey.enableShowDanmaku,
+                                          value,
+                                        );
                                       },
                                       borderRadius: BorderRadius.circular(20),
                                       child: Padding(
