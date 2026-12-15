@@ -8,12 +8,12 @@ import 'package:PiliPlus/utils/extension/dimension_ext.dart';
 final _rcmdReasonSeparator = RegExp(r'\s*[|｜丨]\s*');
 
 bool _hasVerticalReason(String? reason) =>
-    reason != null && _rcmdReasonSeparator.split(reason).contains('竖屏');
+    reason != null && reason.split(_rcmdReasonSeparator).contains('竖屏');
 
 String? _normalizeRcmdReason(String? reason) {
   if (reason == null) return null;
-  final parts = _rcmdReasonSeparator
-      .split(reason)
+  final parts = reason
+      .split(_rcmdReasonSeparator)
       .where((e) => e.isNotEmpty && e != '竖屏')
       .toList();
   return parts.isEmpty ? null : parts.join(' | ');
