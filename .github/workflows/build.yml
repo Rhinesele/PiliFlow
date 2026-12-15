@@ -154,7 +154,31 @@ jobs:
 
             - name: Flutter Build Release Apk
               if: ${{ github.event_name == 'workflow_dispatch' }}
-              run: flutter build apk --release --split-per-abi --dart-define-from-file=pili_release.json --no-pub
+              shell: bash
+              run: |
+                  set -o pipefail
+                  flutter build apk --release --split-per-abi --dart-define-from-file=pili_release.json --no-pub 2>&1 | tee /tmp/flutter_build.log
+
+            - name: Annotate Flutter build errors
+              if: failure()
+              shell: bash
+              run: |
+                  if [ ! -f /tmp/flutter_build.log ]; then
+                    echo "::error title=Flutter build failed::Build log not found"
+                    exit 0
+                  fi
+                  found=0
+                  while IFS= read -r line; do
+                    found=1
+                    line=${line//'%'/'%25'}
+                    line=${line//$'\r'/''}
+                    echo "::error title=Flutter build error::$line"
+                  done < <(grep -E "Error:|error •|: error:" /tmp/flutter_build.log | tail -20)
+                  if [ "$found" -eq 0 ]; then
+                    msg=$(tail -n 5 /tmp/flutter_build.log | tr '\n' ' ' | cut -c1-1000)
+                    msg=${msg//'%'/'%25'}
+                    echo "::error title=Flutter build failed::$msg"
+                  fi
 
             - name: Flutter Build Dev Apk
               if: ${{ github.event_name == 'pull_request' }}
