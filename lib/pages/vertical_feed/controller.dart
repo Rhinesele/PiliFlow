@@ -1065,10 +1065,13 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     };
     handler.onSkipToNext = _skipToNext;
     handler.onSkipToPrevious = _skipToPrevious;
-    audioSessionHandler
-      ?..verticalPlaying = () => playerPool.isPlaying.value
-      ..pauseVertical = () => playerPool.pause(releaseAudioFocus: false)
-      ..playVertical = () => playerPool.play();
+    final audioSession = audioSessionHandler;
+    if (audioSession != null) {
+      audioSession.verticalPlaying = () => playerPool.isPlaying.value;
+      audioSession.pauseVertical =
+          () => playerPool.pause(releaseAudioFocus: false);
+      audioSession.playVertical = () => playerPool.play();
+    }
     _syncAudioMedia();
     _syncAudioPlayback();
   }
