@@ -23,6 +23,7 @@ import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart'
@@ -42,7 +43,11 @@ class VerticalFeedPage extends StatefulWidget {
 }
 
 class _VerticalFeedPageState extends State<VerticalFeedPage>
-    with AutomaticKeepAliveClientMixin, RouteAware, RouteAwareMixin {
+    with
+        AutomaticKeepAliveClientMixin,
+        RouteAware,
+        RouteAwareMixin,
+        WidgetsBindingObserver {
   late final String _controllerTag;
   late final VerticalFeedController controller;
 
@@ -63,6 +68,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     // 旧列表和旧播放器池。
     _controllerTag = 'vertical_feed_${identityHashCode(this)}';
     controller = Get.put(VerticalFeedController(), tag: _controllerTag);
+    WidgetsBinding.instance.addObserver(this);
     controller.onCompleted = (index) {
       if (pageController.hasClients) {
         pageController.animateToPage(
@@ -99,6 +105,26 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
 
   // 离开竖屏页去子页面时是否正在播放；回来时只恢复原本就在播放的视频。
   bool _resumeAfterRoute = false;
+  bool _pausedByBackground = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 与详情页播放器一致：关闭「后台播放」时进入后台暂停，回前台恢复。
+    if (state == AppLifecycleState.resumed) {
+      if (_pausedByBackground) {
+        _pausedByBackground = false;
+        unawaited(controller.playerPool.play());
+      }
+      return;
+    }
+    if (Pref.continuePlayInBackground) return;
+    if (const [AppLifecycleState.paused, AppLifecycleState.detached]
+            .contains(state) &&
+        controller.playerPool.isPlaying.value) {
+      _pausedByBackground = true;
+      unawaited(controller.playerPool.pause());
+    }
+  }
 
   @override
   void didPushNext() {
@@ -131,6 +157,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     controller.onCompleted = null;
     pageController.removeListener(_onPageScroll);
     pageController.dispose();

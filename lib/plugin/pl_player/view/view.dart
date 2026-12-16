@@ -885,6 +885,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
               'aid': IdUtils.bv2av(bvid),
               'title': videoDetail.title,
               'progress': plPlayerController.positionInMilliseconds,
+              'cover': videoDetail.pic,
+              'ownerName': videoDetail.owner?.name,
+              'ownerMid': videoDetail.owner?.mid,
             },
           );
         },

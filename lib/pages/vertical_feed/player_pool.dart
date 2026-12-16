@@ -149,6 +149,7 @@ class VerticalFeedPlayerPool {
       opt['autosync'] = autosync;
     }
 
+    final hwdec = Pref.enableHA ? Pref.hardwareDecoding : null;
     final player = await Player.create(
       configuration: PlayerConfiguration(
         logLevel: kDebugMode ? .warn : .error,
@@ -158,9 +159,10 @@ class VerticalFeedPlayerPool {
 
     final vc = await VideoController.create(
       player,
-      configuration: const VideoControllerConfiguration(
-        enableHardwareAcceleration: true,
+      configuration: VideoControllerConfiguration(
+        enableHardwareAcceleration: hwdec != null,
         androidAttachSurfaceAfterVideoParameters: true,
+        hwdec: hwdec,
       ),
     );
 
@@ -177,6 +179,7 @@ class VerticalFeedPlayerPool {
   Future<FeedPlayerSlot?> _acquireSlot({
     String? preferEvictExcept,
     Set<String>? keep,
+    bool evictActive = false,
   }) async {
     for (final s in _slots) {
       if (s.state == FeedSlotState.idle && s.bvid == null) return s;
@@ -189,10 +192,14 @@ class VerticalFeedPlayerPool {
     final active = activeBvid.value;
     bool evictable(FeedPlayerSlot s) {
       if (s.state == FeedSlotState.opening) return false;
-      if (s.state == FeedSlotState.active) return false;
-      if (s.bvid == active) return false;
+      if (!evictActive) {
+        if (s.state == FeedSlotState.active) return false;
+        if (s.bvid == active) return false;
+      }
       final id = s.bvid;
-      if (id != null && keep != null && keep.contains(id)) return false;
+      if (!evictActive && id != null && keep != null && keep.contains(id)) {
+        return false;
+      }
       return true;
     }
 
@@ -259,6 +266,8 @@ class VerticalFeedPlayerPool {
     int? height,
     int? durationMs,
     Set<String>? keep,
+    Duration? startAt,
+    bool evictActive = false,
   }) async {
     if (_disposed || bvid.isEmpty || videoUrl.isEmpty) return;
 
@@ -282,7 +291,11 @@ class VerticalFeedPlayerPool {
       // URL 变了或上一次失败：复用这个槽，重新 open
       await _resetSlot(slot);
     } else {
-      slot = await _acquireSlot(preferEvictExcept: bvid, keep: keep);
+      slot = await _acquireSlot(
+        preferEvictExcept: bvid,
+        keep: keep,
+        evictActive: evictActive,
+      );
     }
     if (_disposed || slot == null) return;
 
@@ -301,7 +314,11 @@ class VerticalFeedPlayerPool {
       final mediaUrl = _buildMediaUrl(videoUrl, audioUrl);
       final extras = _bufferExtras();
       await slot.player.open(
-        Media(mediaUrl, extras: extras.isEmpty ? null : extras),
+        Media(
+          mediaUrl,
+          start: startAt,
+          extras: extras.isEmpty ? null : extras,
+        ),
         play: false,
       );
       if (_disposed || slot.opId != op) return;
@@ -312,10 +329,12 @@ class VerticalFeedPlayerPool {
         await slot.player.pause();
       } catch (_) {}
       // 暂停态 seek 到 0，让 mpv 提前解码并显示第一帧；
-      // 切过去时直接 play，不再现解首帧。
-      try {
-        await slot.player.seek(Duration.zero);
-      } catch (_) {}
+      // 切过去时直接 play，不再现解首帧。带 startAt 时由 Media.start 定位。
+      if (startAt == null || startAt <= Duration.zero) {
+        try {
+          await slot.player.seek(Duration.zero);
+        } catch (_) {}
+      }
       if (_disposed || slot.opId != op) return;
       slot.state = FeedSlotState.ready;
       _seedDuration(slot, op);
@@ -443,6 +462,8 @@ class VerticalFeedPlayerPool {
         width: width,
         height: height,
         durationMs: durationMs,
+        startAt: seekTo,
+        evictActive: maxSlots <= 1,
       );
       target = slotFor(bvid);
     }

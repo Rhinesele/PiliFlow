@@ -15,6 +15,7 @@ import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/device_perf.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -119,7 +120,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   late final PlPlayerController player = PlPlayerController.getInstance();
 
   /// 方案B：最多 3 路 media_kit 预开池，消除每次 setDataSource 的卡顿
-  final VerticalFeedPlayerPool playerPool = VerticalFeedPlayerPool(maxSlots: 3);
+  /// 低配设备只用单路，避免多路解码器互相抢资源导致播放卡顿。
+  final VerticalFeedPlayerPool playerPool = VerticalFeedPlayerPool(
+    maxSlots: DevicePerf.isLowEnd ? 1 : 3,
+  );
 
   VideoController? get videoController => playerPool.activeVideoController;
 
@@ -491,6 +495,8 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 池只有 maxSlots 路，预开目标多了会互相踢掉刚 open 好的槽，
   /// 切条时又得重新 open + 重建纹理，所以按池容量来选邻居。
   Future<void> _prepareAround(int index) async {
+    // 低配设备单路播放，不预开相邻视频（每多一路就会多一个解码器）
+    if (playerPool.maxSlots <= 1) return;
     final current = videos[index].bvid;
     final keep = <String>{
       if (current != null && current.isNotEmpty) current,
@@ -528,6 +534,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 视图在滚动超过当前页约 20% 时调用：提前准备并静音预播目标页。
   void onPageScrollHint(int index) {
     if (_disposed || index < 0 || index >= videos.length) return;
+    if (playerPool.maxSlots <= 1) return;
     if (index == currentIndex.value) {
       cancelScrollHint();
       return;
@@ -611,6 +618,16 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       final res = await VideoHttp.videoIntro(bvid: bvid);
       if (_disposed || token != _loadToken) return;
       if (res case Success(:final response)) {
+        final pic = response.pic;
+        if (pic != null && pic.isNotEmpty) {
+          final item = currentItem;
+          if (item != null &&
+              item.bvid == bvid &&
+              (item.cover == null || item.cover!.isEmpty)) {
+            item.cover = pic;
+            _syncAudioMedia();
+          }
+        }
         final s = response.stat;
         if (s != null) {
           likeCount.value = (s.like ?? 0).toInt();
