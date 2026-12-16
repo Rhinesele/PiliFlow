@@ -1065,6 +1065,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     };
     handler.onSkipToNext = _skipToNext;
     handler.onSkipToPrevious = _skipToPrevious;
+    audioSessionHandler
+      ?..verticalPlaying = () => playerPool.isPlaying.value
+      ..pauseVertical = () => playerPool.pause(releaseAudioFocus: false)
+      ..playVertical = () => playerPool.play();
     _syncAudioMedia();
     _syncAudioPlayback();
   }
@@ -1082,6 +1086,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       _audioServiceAttached = false;
     }
     handler.setVerticalFeedActive(false);
+    audioSessionHandler?.clearVertical();
   }
 
   void _skipToNext() {
@@ -1123,5 +1128,12 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       position: playerPool.activePosition,
       speed: 1.0,
     );
+  }
+
+  /// 进入后台继续播放时确保音频焦点与通知状态仍为播放中
+  void ensureBackgroundAudio() {
+    if (_disposed) return;
+    audioSessionHandler?.setActive(true);
+    _syncAudioPlayback();
   }
 }

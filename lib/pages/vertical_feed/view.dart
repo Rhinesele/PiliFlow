@@ -117,13 +117,27 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
       }
       return;
     }
-    if (Pref.continuePlayInBackground) return;
-    if (const [AppLifecycleState.paused, AppLifecycleState.detached]
-            .contains(state) &&
-        controller.playerPool.isPlaying.value) {
+    if (!const [AppLifecycleState.paused, AppLifecycleState.detached]
+        .contains(state)) {
+      return;
+    }
+    if (Pref.continuePlayInBackground) {
+      if (controller.playerPool.isPlaying.value) {
+        controller.ensureBackgroundAudio();
+      }
+      return;
+    }
+    if (controller.playerPool.isPlaying.value) {
       _pausedByBackground = true;
       unawaited(controller.playerPool.pause());
     }
+  }
+
+  @override
+  void didPop() {
+    super.didPop();
+    // 竖屏页退出时释放音频焦点；若返回到详情页，详情页随后会重新申请。
+    unawaited(controller.playerPool.pause());
   }
 
   @override
@@ -2098,9 +2112,16 @@ class _CommentSheetState extends State<_CommentSheet> {
 
           if (refresh) {
             // 只在新数据成功返回后替换列表，期间始终保留旧评论。
-            _replies
-              ..clear()
-              ..addAll(incoming);
+            _replies.clear();
+            if (response.hasUpTop()) {
+              _replies.add(response.upTop);
+            }
+            final existingIds = _replies.map((e) => e.id).toSet();
+            for (final reply in incoming) {
+              if (existingIds.add(reply.id)) {
+                _replies.add(reply);
+              }
+            }
           } else {
             // 分页去重，避免接口返回重复评论。
             final existingIds = _replies.map((e) => e.id).toSet();

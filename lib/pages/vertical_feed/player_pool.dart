@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
+import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart';
@@ -510,6 +511,7 @@ class VerticalFeedPlayerPool {
       }
       await target.player.setVolume(muted ? 0 : Pref.playerVolume);
       await target.player.play();
+      audioSessionHandler?.setActive(true);
     } catch (e, st) {
       if (kDebugMode) {
         debugPrint('VerticalFeedPlayerPool.activate play error: $e\n$st');
@@ -591,16 +593,20 @@ class VerticalFeedPlayerPool {
     });
   }
 
-  Future<void> pause() async {
+  Future<void> pause({bool releaseAudioFocus = true}) async {
     unawaited(_stopPrestart());
     try {
       await activePlayer?.pause();
     } catch (_) {}
+    if (releaseAudioFocus) {
+      audioSessionHandler?.setActive(false);
+    }
   }
 
   Future<void> play() async {
     try {
       await activePlayer?.play();
+      audioSessionHandler?.setActive(true);
     } catch (_) {}
   }
 

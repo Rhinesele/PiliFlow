@@ -5,6 +5,19 @@ import 'package:audio_session/audio_session.dart';
 class AudioSessionHandler {
   late AudioSession session;
   bool _playInterrupted = false;
+  bool _verticalInterrupted = false;
+
+  /// 竖屏播放器池的音频焦点回调（竖屏成为当前页时注册）
+  bool Function()? verticalPlaying;
+  Future<void>? Function()? pauseVertical;
+  Future<void>? Function()? playVertical;
+
+  void clearVertical() {
+    verticalPlaying = null;
+    pauseVertical = null;
+    playVertical = null;
+    _verticalInterrupted = false;
+  }
 
   Future<bool> setActive(bool active) {
     return session.setActive(active);
@@ -22,6 +35,21 @@ class AudioSessionHandler {
       final playerStatus = PlPlayerController.getPlayerStatusIfExists();
       // final player = PlPlayerController.getInstance();
       if (event.begin) {
+        if (verticalPlaying?.call() ?? false) {
+          switch (event.type) {
+            case AudioInterruptionType.duck:
+              break;
+            case AudioInterruptionType.pause:
+              pauseVertical?.call();
+              _verticalInterrupted = true;
+              break;
+            case AudioInterruptionType.unknown:
+              pauseVertical?.call();
+              _verticalInterrupted = true;
+              break;
+          }
+          return;
+        }
         if (playerStatus != PlayerStatus.playing) return;
         // if (!player.playerStatus.playing) return;
         switch (event.type) {
@@ -44,6 +72,18 @@ class AudioSessionHandler {
             break;
         }
       } else {
+        if (_verticalInterrupted) {
+          _verticalInterrupted = false;
+          final play = playVertical;
+          if (play != null) {
+            play();
+            return;
+          }
+        }
+        if (event.type == AudioInterruptionType.duck &&
+            (verticalPlaying?.call() ?? false)) {
+          return;
+        }
         switch (event.type) {
           case AudioInterruptionType.duck:
             PlPlayerController.setVolumeIfExists(
