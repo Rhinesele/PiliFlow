@@ -104,6 +104,7 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
       false,
       position: position,
       speed: speed,
+      fromVertical: true,
     );
   }
 
@@ -205,8 +206,13 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     required Duration position,
     required double speed,
     String? debugLabel,
+    bool fromVertical = false,
   }) {
     if (!enableBackgroundPlay || _item.isEmpty) {
+      return;
+    }
+    // 竖屏播放时由竖屏池独占通知栏，忽略详情页单例播放器的状态更新。
+    if (verticalFeedActive && !fromVertical) {
       return;
     }
 

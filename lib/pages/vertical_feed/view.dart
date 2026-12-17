@@ -23,7 +23,6 @@ import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
-import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart'
@@ -34,6 +33,8 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
+
+const double _commentPanelHeightFactor = 0.62;
 
 class VerticalFeedPage extends StatefulWidget {
   const VerticalFeedPage({super.key});
@@ -121,7 +122,8 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
         .contains(state)) {
       return;
     }
-    if (Pref.continuePlayInBackground) {
+    // 与详情页播放器使用同一个开关，避免“当前生效”的临时设置不同步。
+    if (controller.player.continuePlayInBackground.value) {
       if (controller.playerPool.isPlaying.value) {
         controller.ensureBackgroundAudio();
       }
@@ -1122,6 +1124,10 @@ class _VideoPageState extends State<_VideoPage>
             bottomInset > 0 ? bottomInset + 10 : 20.0;
 
         final danmakuTop = topInset + 48.0;
+        final commentOpen = _panel == 3;
+        final commentPanelHeight =
+            commentOpen ? height * _commentPanelHeightFactor : 0.0;
+        final videoAreaHeight = height - commentPanelHeight;
 
         return MiniScaffold(
           key: _replyMiniScaffoldKey,
@@ -1181,36 +1187,63 @@ class _VideoPageState extends State<_VideoPage>
                             0;
                         final videoLandscape = vw > 0 && vh > 0 && vw > vh;
 
-                        final video = Video(
-                          controller: videoController,
-                          controls: NoVideoControls,
-                          fit: videoLandscape
-                              ? BoxFit.contain
-                              : BoxFit.cover,
-                        );
+                        final Widget fittedVideo;
+                        if (commentOpen && vw > 0 && vh > 0) {
+                          // 评论区打开时把完整画面缩进上方区域，
+                          // 横屏/竖屏/方屏都按真实比例居中显示。
+                          fittedVideo = Center(
+                            child: AspectRatio(
+                              aspectRatio: vw / vh,
+                              child: Video(
+                                controller: videoController,
+                                controls: NoVideoControls,
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                          );
+                        } else {
+                          final video = Video(
+                            controller: videoController,
+                            controls: NoVideoControls,
+                            fit: videoLandscape
+                                ? BoxFit.contain
+                                : BoxFit.cover,
+                          );
 
-                        // 横屏视频用 AspectRatio 只占自己的画面带，
-                        // 不再让 Video 在全屏里 contain 出黑色上下边。
-                        final videoChild = videoLandscape
-                            ? Center(
-                                child: Transform.translate(
-                                  offset: Offset(0, -height * 0.08),
-                                  child: AspectRatio(
-                                    aspectRatio: vw / vh,
-                                    child: video,
+                          // 横屏视频用 AspectRatio 只占自己的画面带，
+                          // 不再让 Video 在全屏里 contain 出黑色上下边。
+                          final videoChild = videoLandscape
+                              ? Center(
+                                  child: Transform.translate(
+                                    offset: Offset(0, -height * 0.08),
+                                    child: AspectRatio(
+                                      aspectRatio: vw / vh,
+                                      child: video,
+                                    ),
                                   ),
-                                ),
-                              )
-                            : video;
+                                )
+                              : video;
 
-                        return IgnorePointer(
-                          child: Stack(
+                          fittedVideo = Stack(
                             fit: StackFit.expand,
                             children: [
                               if (videoLandscape)
                                 const ColoredBox(color: Colors.black),
                               videoChild,
                             ],
+                          );
+                        }
+
+                        return IgnorePointer(
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 280),
+                              curve: Curves.easeOutCubic,
+                              width: width,
+                              height: videoAreaHeight,
+                              child: fittedVideo,
+                            ),
                           ),
                         );
                       }),
@@ -1227,11 +1260,18 @@ class _VideoPageState extends State<_VideoPage>
                           return const SizedBox.shrink();
                         }
 
-                        return Positioned(
+                        final danmakuHeight = videoAreaHeight - danmakuTop;
+                        if (danmakuHeight <= 0) {
+                          return const SizedBox.shrink();
+                        }
+
+                        return AnimatedPositioned(
+                          duration: const Duration(milliseconds: 280),
+                          curve: Curves.easeOutCubic,
                           left: 0,
                           right: 0,
                           top: danmakuTop,
-                          bottom: 0,
+                          bottom: commentPanelHeight,
                           child: IgnorePointer(
                             child: PlDanmaku(
                               cid: cid,
@@ -1239,7 +1279,7 @@ class _VideoPageState extends State<_VideoPage>
                               isPipMode: false,
                               isFullScreen: false,
                               isFileSource: false,
-                              size: Size(width, height - danmakuTop),
+                              size: Size(width, danmakuHeight),
                               positionStream: controller.playerPool.positionStream,
                               playingStream: controller.playerPool.playingStream,
                               currentPosition: () =>
@@ -1508,34 +1548,43 @@ class _VideoPageState extends State<_VideoPage>
                             pool.activeBvid.value == bvid &&
                             !pool.isPlaying.value;
                         if (!paused) return const SizedBox.shrink();
-                        return Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Image.asset(
-                                'assets/images/vertical_pause.webp',
-                                width: 96,
-                                height: 98,
-                                filterQuality: FilterQuality.medium,
-                              ),
-                              const SizedBox(height: 8),
-                              Obx(
-                                () => Text(
-                                  '${_formatPauseTime(pool.positionSec.value)}/${_formatPauseTime(controller.currentDurationSec())}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                    shadows: [
-                                      Shadow(
-                                        color: Colors.black54,
-                                        blurRadius: 4,
-                                      ),
-                                    ],
+                        return Align(
+                          alignment: Alignment.topCenter,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 280),
+                            curve: Curves.easeOutCubic,
+                            width: width,
+                            height: videoAreaHeight,
+                            child: Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Image.asset(
+                                    'assets/images/vertical_pause.webp',
+                                    width: 96,
+                                    height: 98,
+                                    filterQuality: FilterQuality.medium,
                                   ),
-                                ),
+                                  const SizedBox(height: 8),
+                                  Obx(
+                                    () => Text(
+                                      '${_formatPauseTime(pool.positionSec.value)}/${_formatPauseTime(controller.currentDurationSec())}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600,
+                                        shadows: [
+                                          Shadow(
+                                            color: Colors.black54,
+                                            blurRadius: 4,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
                         );
                       }),
@@ -1886,7 +1935,7 @@ class _VideoPageState extends State<_VideoPage>
                         child: Align(
                           alignment: Alignment.bottomCenter,
                           child: SizedBox(
-                            height: height * 0.72,
+                            height: commentPanelHeight,
                             child: _CommentSheet(
                               key: _commentKey,
                               aid: controller.currentItem?.aid ?? 0,
