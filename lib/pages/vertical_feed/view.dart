@@ -107,14 +107,28 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
   // 离开竖屏页去子页面时是否正在播放；回来时只恢复原本就在播放的视频。
   bool _resumeAfterRoute = false;
   bool _pausedByBackground = false;
+  // 进入后台（inactive）时是否正在播放；用于系统抢先暂停后自愈恢复。
+  bool _playingBeforeBackground = false;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 与详情页播放器一致：关闭「后台播放」时进入后台暂停，回前台恢复。
     if (state == AppLifecycleState.resumed) {
+      _playingBeforeBackground = false;
       if (_pausedByBackground) {
         _pausedByBackground = false;
         unawaited(controller.playerPool.play());
+      }
+      return;
+    }
+    // 进入后台的最早信号（Android onPause）：提前锁定前台服务/播放状态，
+    // 赶在 media_kit 被系统暂停之前，避免前台服务因状态未置 playing 而停止。
+    if (state == AppLifecycleState.inactive) {
+      _playingBeforeBackground =
+          controller.player.continuePlayInBackground.value &&
+          controller.playerPool.isPlaying.value;
+      if (_playingBeforeBackground) {
+        controller.ensureBackgroundAudio();
       }
       return;
     }
@@ -122,10 +136,25 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
         .contains(state)) {
       return;
     }
+    // detached 说明应用正在被销毁或页面已脱离，不能在这里恢复播放。
+    if (state == AppLifecycleState.detached) {
+      _playingBeforeBackground = false;
+      if (!controller.player.continuePlayInBackground.value &&
+          controller.playerPool.isPlaying.value) {
+        _pausedByBackground = true;
+        unawaited(controller.playerPool.pause());
+      }
+      return;
+    }
     // 与详情页播放器使用同一个开关，避免“当前生效”的临时设置不同步。
     if (controller.player.continuePlayInBackground.value) {
+      final wasPlaying = _playingBeforeBackground;
+      _playingBeforeBackground = false;
       if (controller.playerPool.isPlaying.value) {
         controller.ensureBackgroundAudio();
+      } else if (wasPlaying) {
+        // 系统已在进入后台时抢先暂停了竖屏播放器，此处自愈恢复。
+        unawaited(controller.resumeAfterBackgroundPause());
       }
       return;
     }

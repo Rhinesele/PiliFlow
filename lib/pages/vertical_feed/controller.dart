@@ -1139,4 +1139,20 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     audioSessionHandler?.setActive(true);
     _syncAudioPlayback();
   }
+
+  /// 后台播放已开启但系统在进入后台时抢先暂停了竖屏池，
+  /// 确认不是用户主动暂停、音频被打断或页面已退出后恢复一次。
+  Future<void> resumeAfterBackgroundPause() async {
+    if (_disposed || !_audioServiceAttached) return;
+    if (audioSessionHandler?.verticalInterrupted ?? false) return;
+    final pool = playerPool;
+    if (pool.activePlayer == null) return;
+    if (pool.isPlaying.value) {
+      ensureBackgroundAudio();
+      return;
+    }
+    audioSessionHandler?.setActive(true);
+    await pool.play();
+    _syncAudioPlayback();
+  }
 }

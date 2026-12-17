@@ -12,6 +12,8 @@ class AudioSessionHandler {
   Future<void>? Function()? pauseVertical;
   Future<void>? Function()? playVertical;
 
+  bool get verticalInterrupted => _verticalInterrupted;
+
   void clearVertical() {
     verticalPlaying = null;
     pauseVertical = null;
