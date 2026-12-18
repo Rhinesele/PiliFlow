@@ -1227,6 +1227,7 @@ class _VideoPageState extends State<_VideoPage>
                                 controller: videoController,
                                 controls: NoVideoControls,
                                 fit: BoxFit.contain,
+                                pauseUponEnteringBackgroundMode: false,
                               ),
                             ),
                           );
@@ -1237,6 +1238,7 @@ class _VideoPageState extends State<_VideoPage>
                             fit: videoLandscape
                                 ? BoxFit.contain
                                 : BoxFit.cover,
+                            pauseUponEnteringBackgroundMode: false,
                           );
 
                           // 横屏视频用 AspectRatio 只占自己的画面带，
