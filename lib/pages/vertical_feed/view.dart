@@ -12,6 +12,7 @@ import 'package:PiliPlus/common/widgets/route_aware_mixin.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/models/common/image_type.dart';
+import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
 import 'package:PiliPlus/pages/video/reply/widgets/reply_item_grpc.dart';
@@ -52,7 +53,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
   late final String _controllerTag;
   late final VerticalFeedController controller;
 
-  final PageController pageController = PageController();
+  PageController? _pageController;
 
   double? _lastScrollPage;
 
@@ -71,7 +72,8 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     controller = Get.put(VerticalFeedController(), tag: _controllerTag);
     WidgetsBinding.instance.addObserver(this);
     controller.onCompleted = (index) {
-      if (pageController.hasClients) {
+      final pageController = _pageController;
+      if (pageController != null && pageController.hasClients) {
         pageController.animateToPage(
           index,
           duration: const Duration(milliseconds: 260),
@@ -79,11 +81,21 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
         );
       }
     };
+  }
+
+  PageController _ensurePageController() {
+    final existing = _pageController;
+    if (existing != null) return existing;
+    final pageController =
+        PageController(initialPage: controller.currentIndex.value);
+    _pageController = pageController;
     pageController.addListener(_onPageScroll);
+    return pageController;
   }
 
   void _onPageScroll() {
-    if (!pageController.hasClients) return;
+    final pageController = _pageController;
+    if (pageController == null || !pageController.hasClients) return;
     final page = pageController.page;
     if (page == null) return;
     final last = _lastScrollPage;
@@ -104,11 +116,34 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     }
   }
 
+  Future<void> _showUpVideosSheet() async {
+    if (!controller.isUpMode) return;
+    final selected = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => _UpVideosSheet(controller: controller),
+    );
+    if (!mounted || selected == null) return;
+    if (selected == -1) {
+      final mid = controller.ownerMid.value;
+      if (mid > 0) Get.toNamed('/member?mid=$mid');
+      return;
+    }
+    final pageController = _pageController;
+    if (pageController != null && pageController.hasClients) {
+      pageController.jumpToPage(selected);
+    } else {
+      unawaited(controller.playIndex(selected));
+    }
+  }
+
   // 离开竖屏页去子页面时是否正在播放；回来时只恢复原本就在播放的视频。
   bool _resumeAfterRoute = false;
   bool _pausedByBackground = false;
   // 进入后台（inactive）时是否正在播放；用于系统抢先暂停后自愈恢复。
   bool _playingBeforeBackground = false;
+  int _routeEpoch = 0;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -174,6 +209,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
   @override
   void didPushNext() {
     super.didPushNext();
+    _routeEpoch++;
     controller.detachAudioService();
     if (controller.skipNextRoutePause) {
       controller.skipNextRoutePause = false;
@@ -193,10 +229,25 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
   void didPopNext() {
     super.didPopNext();
     controller.attachAudioService();
-    // 从作者/用户主页返回后，如果离开前正在播放，就自动继续播放。
-    if (_resumeAfterRoute) {
-      _resumeAfterRoute = false;
-      unawaited(controller.playerPool.play());
+    final resume = _resumeAfterRoute;
+    _resumeAfterRoute = false;
+    if (resume) {
+      if (controller.pendingUpChildReturn) {
+        controller.pendingUpChildReturn = false;
+        // UP 主投稿页还在退场动画中时，它的播放器池仍在出声。
+        // 等它释放后再恢复旧页，避免两个池短暂同时播放。
+        final epoch = _routeEpoch;
+        unawaited(
+          Future<void>.delayed(const Duration(milliseconds: 400), () {
+            if (!mounted || _routeEpoch != epoch) return;
+            unawaited(controller.playerPool.play());
+          }),
+        );
+      } else {
+        unawaited(controller.playerPool.play());
+      }
+    } else {
+      controller.pendingUpChildReturn = false;
     }
   }
 
@@ -204,8 +255,8 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     controller.onCompleted = null;
-    pageController.removeListener(_onPageScroll);
-    pageController.dispose();
+    _pageController?.removeListener(_onPageScroll);
+    _pageController?.dispose();
     if (Get.isRegistered<VerticalFeedController>(tag: _controllerTag)) {
       Get.delete<VerticalFeedController>(tag: _controllerTag);
     }
@@ -217,9 +268,15 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     super.build(context);
     return Obx(() {
       final panelOpen = controller.panelOpen.value;
+      final pageController = controller.videos.isEmpty
+          ? null
+          : _ensurePageController();
       return PopScope(
         canPop: !panelOpen || _replyPanelOpen.value,
         onPopInvokedWithResult: (didPop, result) {
+          if (didPop && controller.isUpMode) {
+            unawaited(controller.playerPool.pause());
+          }
           if (!didPop &&
               controller.panelOpen.value &&
               !_replyPanelOpen.value) {
@@ -234,7 +291,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                   fit: StackFit.expand,
                   children: [
                     PageView.builder(
-                      controller: pageController,
+                      controller: pageController!,
                       scrollDirection: Axis.vertical,
                       allowImplicitScrolling: true,
                       physics: panelOpen
@@ -286,7 +343,43 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                                 size: 22,
                               ),
                             ),
-                            const Spacer(),
+                            if (controller.isUpMode)
+                              Expanded(
+                                child: Center(
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () =>
+                                        unawaited(_showUpVideosSheet()),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 7,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.55,
+                                        ),
+                                        borderRadius: BorderRadius.circular(20),
+                                      ),
+                                      child: Obx(
+                                        () => Text(
+                                          '${controller.upDisplayName}的更多投稿 '
+                                          '(${controller.currentIndex.value + 1}/${controller.upTotalCount})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            else
+                              const Spacer(),
                             IconButton(
                               tooltip: '播放设置',
                               onPressed: controller.openSettingsMenu,
@@ -373,6 +466,9 @@ class _VideoPageState extends State<_VideoPage>
 
   bool _immersive = false;
   double _lastTapGlobalY = -1;
+  double _horizontalDragDistance = 0;
+  bool _horizontalDragAllowed = true;
+  bool _enteringUpMode = false;
   bool _seeking = false;
   Future<void>? _seekPreviewLoadFuture;
   int _lastSeekPreviewSecond = 0;
@@ -1134,6 +1230,46 @@ class _VideoPageState extends State<_VideoPage>
     super.dispose();
   }
 
+  Future<void> _enterUpMode() async {
+    if (_enteringUpMode || controller.isUpMode || _panel != 0) return;
+    if (controller.currentIndex.value != widget.index) return;
+    final item = controller.videos[widget.index];
+    final mid = item.owner?.mid ?? controller.ownerMid.value;
+    if (mid <= 0) {
+      SmartDialog.showToast('无法获取UP主信息');
+      return;
+    }
+    final name = controller.ownerName.value.isNotEmpty
+        ? controller.ownerName.value
+        : (item.owner?.name ?? '');
+    _enteringUpMode = true;
+    controller.pendingUpChildReturn = true;
+    try {
+      final nav = Get.toNamed(
+        '/verticalFeed',
+        preventDuplicates: false,
+        arguments: {
+          'upMid': mid,
+          'upName': name,
+          'upStartItem': item,
+          'upOwnerFace': controller.ownerFace.value,
+          'upOwnerFans': controller.ownerFans.value,
+          'upProgress': controller.playerPool.activePosition.inMilliseconds,
+        },
+      );
+      if (nav == null) {
+        controller.pendingUpChildReturn = false;
+      }
+      nav?.whenComplete(() {
+        if (mounted) _enteringUpMode = false;
+      });
+    } catch (_) {
+      _enteringUpMode = false;
+      controller.pendingUpChildReturn = false;
+      rethrow;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -1189,6 +1325,26 @@ class _VideoPageState extends State<_VideoPage>
                   onLongPressStart: (_) => _startFastPlayback(),
                   onLongPressEnd: (_) => _stopFastPlayback(),
                   onLongPressCancel: _stopFastPlayback,
+                  onHorizontalDragStart: (details) {
+                    _horizontalDragDistance = 0;
+                    final screenHeight = MediaQuery.sizeOf(context).height;
+                    final bottomInset = MediaQuery.paddingOf(context).bottom;
+                    final progressBottom =
+                        bottomInset > 0 ? bottomInset + 10 : 20.0;
+                    _horizontalDragAllowed = details.globalPosition.dy <
+                        screenHeight - progressBottom - 56;
+                  },
+                  onHorizontalDragUpdate: (details) {
+                    _horizontalDragDistance += details.primaryDelta ?? 0;
+                  },
+                  onHorizontalDragEnd: (details) {
+                    final velocity = details.primaryVelocity ?? 0;
+                    if (_horizontalDragAllowed &&
+                        (_horizontalDragDistance < -72 || velocity < -700)) {
+                      unawaited(_enterUpMode());
+                    }
+                    _horizontalDragDistance = 0;
+                  },
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -2625,6 +2781,361 @@ class _FeedIconButton extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _UpVideosSheet extends StatelessWidget {
+  const _UpVideosSheet({required this.controller});
+
+  final VerticalFeedController controller;
+
+  static String _formatDuration(int seconds) {
+    if (seconds <= 0) return '';
+    final h = seconds ~/ 3600;
+    final m = (seconds % 3600) ~/ 60;
+    final s = seconds % 60;
+    String two(int value) => value.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
+    final sheetHeight = MediaQuery.sizeOf(context).height * 0.72;
+    return SafeArea(
+      top: false,
+      child: Container(
+        height: sheetHeight,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF1C1C1E) : scheme.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        child: Column(
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: scheme.onSurface.withValues(alpha: 0.25),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            Expanded(
+              child: Obx(() {
+                final items = controller.videos;
+                final currentIndex = controller.currentIndex.value;
+                return Column(
+                  children: [
+                    _buildHeader(context, scheme),
+                    Expanded(
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: (notification) {
+                          if (notification.metrics.extentAfter < 280 &&
+                              controller.upHasMore &&
+                              !controller.loading.value &&
+                              controller.error.value == null) {
+                            unawaited(controller.loadMore());
+                          }
+                          return false;
+                        },
+                        child: CustomScrollView(
+                          slivers: [
+                            SliverPadding(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                              sliver: SliverGrid(
+                                gridDelegate:
+                                    const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 2,
+                                  mainAxisSpacing: 12,
+                                  crossAxisSpacing: 10,
+                                  childAspectRatio: 0.9,
+                                ),
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) => _buildVideoCard(
+                                    context,
+                                    scheme,
+                                    items[index],
+                                    index,
+                                    currentIndex,
+                                  ),
+                                  childCount: items.length,
+                                ),
+                              ),
+                            ),
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 24),
+                                child: controller.loading.value
+                                    ? const Center(
+                                        child: Padding(
+                                          padding: EdgeInsets.all(10),
+                                          child: SizedBox(
+                                            width: 22,
+                                            height: 22,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : controller.error.value != null
+                                        ? Center(
+                                            child: TextButton(
+                                              onPressed: () =>
+                                                  unawaited(controller.loadMore()),
+                                              child: const Text('加载失败，点击重试'),
+                                            ),
+                                          )
+                                        : controller.upHasMore
+                                            ? Center(
+                                                child: TextButton(
+                                                  onPressed: () => unawaited(
+                                                    controller.loadMore(),
+                                                  ),
+                                                  child: const Text('加载更多'),
+                                                ),
+                                              )
+                                            : Center(
+                                                child: Text(
+                                                  '已加载全部投稿',
+                                                  style: TextStyle(
+                                                    color:
+                                                        scheme.onSurfaceVariant,
+                                                    fontSize: 12,
+                                                  ),
+                                                ),
+                                              ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, ColorScheme scheme) {
+    final face = controller.ownerFace.value;
+    final name = controller.upDisplayName;
+    final followed = controller.followed.value;
+    final following = controller.following.value;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 8, 12),
+      child: Row(
+        children: [
+          ClipOval(
+            child: face.isNotEmpty
+                ? NetworkImgLayer(
+                    src: face,
+                    width: 44,
+                    height: 44,
+                    type: ImageType.avatar,
+                  )
+                : Container(
+                    width: 44,
+                    height: 44,
+                    color: scheme.onSurface.withValues(alpha: 0.12),
+                    child: Icon(
+                      Icons.person,
+                      color: scheme.onSurfaceVariant,
+                      size: 26,
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: scheme.onSurface,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: following
+                          ? null
+                          : () => unawaited(controller.toggleFollow()),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: followed
+                              ? scheme.onSurface.withValues(alpha: 0.1)
+                              : scheme.primary,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          followed ? '已关注' : '关注',
+                          style: TextStyle(
+                            color: followed
+                                ? scheme.onSurfaceVariant
+                                : scheme.onPrimary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${controller.formatCount(controller.ownerFans.value)}粉丝 · '
+                  '${controller.upTotalCount}投稿',
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(-1),
+            child: const Text('进入空间'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVideoCard(
+    BuildContext context,
+    ColorScheme scheme,
+    RcmdVideoItemAppModel item,
+    int index,
+    int currentIndex,
+  ) {
+    final cover = item.cover;
+    final duration = _formatDuration(item.duration);
+    final view = item.stat.view ?? 0;
+    final isCurrent = index == currentIndex;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => Navigator.of(context).pop(index),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (cover != null && cover.isNotEmpty)
+                    LayoutBuilder(
+                      builder: (context, constraints) => NetworkImgLayer(
+                        src: cover,
+                        width: constraints.maxWidth,
+                        height: constraints.maxHeight,
+                      ),
+                    )
+                  else
+                    ColoredBox(
+                      color: scheme.onSurface.withValues(alpha: 0.1),
+                      child: Icon(
+                        Icons.movie_outlined,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  if (view > 0)
+                    Positioned(
+                      left: 6,
+                      bottom: 6,
+                      child: _UpBadge(
+                        icon: Icons.play_arrow_rounded,
+                        text: controller.formatCount(view),
+                      ),
+                    ),
+                  if (duration.isNotEmpty)
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: _UpBadge(text: duration),
+                    ),
+                  if (isCurrent)
+                    Positioned(
+                      left: 6,
+                      top: 6,
+                      child: _UpBadge(
+                        text: '播放中',
+                        color: scheme.primary,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            item.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 13,
+              height: 1.3,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UpBadge extends StatelessWidget {
+  const _UpBadge({required this.text, this.icon, this.color});
+
+  final String text;
+  final IconData? icon;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(
+        color: color ?? Colors.black.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 11, color: Colors.white),
+            const SizedBox(width: 2),
+          ],
+          Text(
+            text,
+            style: const TextStyle(color: Colors.white, fontSize: 10),
+          ),
+        ],
       ),
     );
   }

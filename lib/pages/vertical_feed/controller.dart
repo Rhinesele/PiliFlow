@@ -6,8 +6,11 @@ import 'package:PiliPlus/http/member.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
+import 'package:PiliPlus/models/common/member/archive_order_type_app.dart';
+import 'package:PiliPlus/models/common/member/contribute_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
+import 'package:PiliPlus/models_new/space/space_archive/item.dart';
 import 'package:PiliPlus/pages/common/common_controller.dart';
 import 'package:PiliPlus/pages/vertical_feed/player_pool.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
@@ -16,6 +19,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/device_perf.dart';
+import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -156,6 +160,35 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 从详情页带入的初始进度（毫秒）
   int? _initialProgressMs;
 
+  // ===== UP 主投稿模式 =====
+  int? _upMid;
+  String _upName = '';
+  String _upStartBvid = '';
+  RcmdVideoItemAppModel? _upStartItem;
+  int _upTotal = 0;
+  int? _upNext;
+  String? _upLastAid;
+  bool _upHasMore = true;
+  bool _upInitialized = false;
+  /// 从本页进入 UP 主投稿页时置位；返回时据此等新页退场后再恢复播放。
+  bool pendingUpChildReturn = false;
+
+  bool get isUpMode => _upMid != null;
+
+  bool get upHasMore => _upHasMore;
+
+  String get upDisplayName {
+    if (_upName.isNotEmpty) return _upName;
+    final name = currentItem?.owner?.name;
+    if (name != null && name.isNotEmpty) return name;
+    return ownerName.value;
+  }
+
+  int get upTotalCount {
+    final total = _upTotal;
+    return total > 0 ? total : videos.length;
+  }
+
   @override
   void onInit() {
     super.onInit();
@@ -178,6 +211,37 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
     final args = Get.arguments;
     if (args is Map) {
+      final upMidRaw = args['upMid'];
+      final upMid = upMidRaw is int
+          ? upMidRaw
+          : (upMidRaw is num ? upMidRaw.toInt() : null);
+      if (upMid != null && upMid > 0) {
+        _upMid = upMid;
+        final name = args['upName'];
+        _upName = name is String ? name : '';
+        final startItem = args['upStartItem'];
+        if (startItem is RcmdVideoItemAppModel) {
+          _upStartItem = startItem;
+          _upStartBvid = startItem.bvid ?? '';
+        }
+        final upProgress = args['upProgress'];
+        if (upProgress is int && upProgress > 0) {
+          _initialProgressMs = upProgress;
+        } else if (upProgress is num && upProgress > 0) {
+          _initialProgressMs = upProgress.toInt();
+        }
+        final face = args['upOwnerFace'];
+        final fans = args['upOwnerFans'];
+        final faceStr = face is String ? face : '';
+        final fansInt = fans is num ? fans.toInt() : 0;
+        ownerMid.value = upMid;
+        if (_upName.isNotEmpty) ownerName.value = _upName;
+        if (faceStr.isNotEmpty) ownerFace.value = faceStr;
+        if (fansInt > 0) ownerFans.value = fansInt;
+        unawaited(loadMore());
+        return;
+      }
+
       final aid = args['aid'];
       final bvid = args['bvid'] as String?;
       final cid = args['cid'];
@@ -280,6 +344,19 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   @override
   Future<void> onRefresh() async {
+    if (_upMid != null) {
+      videos.clear();
+      currentIndex.value = 0;
+      ready.value = false;
+      error.value = null;
+      _upInitialized = false;
+      _upNext = null;
+      _upLastAid = null;
+      _upHasMore = true;
+      _upTotal = 0;
+      await loadMore();
+      return;
+    }
     videos.clear();
     currentIndex.value = 0;
     _freshIdx = 0;
@@ -294,6 +371,14 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   Future<void> loadMore() async {
     if (loading.value || _disposed) return;
+    if (_upMid != null) {
+      if (_upInitialized) {
+        await _loadUpMore();
+      } else {
+        await _loadUpInitial();
+      }
+      return;
+    }
     loading.value = true;
     error.value = null;
     try {
@@ -308,6 +393,158 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         }
       } else if (res case Error(:final errMsg)) {
         error.value = errMsg;
+      }
+    } catch (e) {
+      if (!_disposed) error.value = e.toString();
+    } finally {
+      if (!_disposed) loading.value = false;
+    }
+  }
+
+  RcmdVideoItemAppModel? _convertSpaceItem(SpaceArchiveItem item) {
+    final bvid = item.bvid;
+    int? aid = int.tryParse(item.param ?? '');
+    if (aid == null) {
+      if (bvid == null || bvid.isEmpty) return null;
+      aid = IdUtils.bv2av(bvid);
+    }
+    final name = _upName.isNotEmpty ? _upName : (item.owner.name ?? '');
+    final model = RcmdVideoItemAppModel.fromJson({
+      'bvid': bvid,
+      'title': item.title,
+      'cover': item.cover,
+      'param': '$aid',
+      'card_goto': 'av',
+      'player_args': {
+        'aid': aid,
+        'cid': item.cid,
+        'duration': item.duration > 0 ? item.duration : 0,
+      },
+      'args': {
+        'up_name': name,
+        'up_id': _upMid ?? 0,
+      },
+    });
+    model.stat = item.stat;
+    return model;
+  }
+
+  Future<void> _loadUpInitial() async {
+    final mid = _upMid;
+    if (mid == null) return;
+    loading.value = true;
+    error.value = null;
+    try {
+      final items = <RcmdVideoItemAppModel>[];
+      final seen = <String>{};
+      var foundIndex = -1;
+      var total = 0;
+      int? next;
+      String? lastAid;
+      var hasMore = true;
+      var pages = 0;
+      const maxLocatePages = 10;
+      while (pages < maxLocatePages) {
+        final res = await MemberHttp.spaceArchive(
+          type: ContributeType.video,
+          mid: mid,
+          aid: lastAid,
+          order: ArchiveOrderTypeApp.pubdate,
+          next: next,
+        );
+        if (_disposed) return;
+        if (res case Success(:final response)) {
+          final pageItems = response.item ?? const <SpaceArchiveItem>[];
+          total = response.count ?? total;
+          for (final e in pageItems) {
+            final converted = _convertSpaceItem(e);
+            final bvid = converted?.bvid;
+            if (converted == null || bvid == null || bvid.isEmpty) continue;
+            if (seen.add(bvid)) {
+              items.add(converted);
+            }
+          }
+          if (foundIndex < 0 && _upStartBvid.isNotEmpty) {
+            final idx = items.indexWhere((e) => e.bvid == _upStartBvid);
+            if (idx >= 0) foundIndex = idx;
+          }
+          lastAid = pageItems.isNotEmpty ? pageItems.last.param : lastAid;
+          next = response.next;
+          hasMore = response.hasNext != false && pageItems.isNotEmpty;
+          pages++;
+          if (foundIndex >= 0 || !hasMore) break;
+        } else if (res case Error(:final errMsg)) {
+          error.value = errMsg ?? '加载UP主投稿失败';
+          return;
+        } else {
+          break;
+        }
+      }
+      if (foundIndex < 0 && _upStartItem != null) {
+        final start = _upStartItem!;
+        final bvid = start.bvid;
+        if (bvid != null && bvid.isNotEmpty && seen.add(bvid)) {
+          items.insert(0, start);
+          foundIndex = 0;
+        }
+      }
+      if (items.isEmpty) {
+        error.value = '该UP主暂无投稿';
+        return;
+      }
+      if (foundIndex < 0) foundIndex = 0;
+      _upTotal = total > 0 ? total : items.length;
+      _upNext = next;
+      _upLastAid = lastAid;
+      _upHasMore = hasMore;
+      _upInitialized = true;
+      currentIndex.value = foundIndex;
+      videos.addAll(items);
+      unawaited(playIndex(foundIndex));
+    } catch (e) {
+      if (!_disposed) error.value = e.toString();
+    } finally {
+      if (!_disposed) loading.value = false;
+    }
+  }
+
+  Future<void> _loadUpMore() async {
+    final mid = _upMid;
+    if (mid == null || !_upHasMore) return;
+    loading.value = true;
+    error.value = null;
+    try {
+      final res = await MemberHttp.spaceArchive(
+        type: ContributeType.video,
+        mid: mid,
+        aid: _upLastAid,
+        order: ArchiveOrderTypeApp.pubdate,
+        next: _upNext,
+      );
+      if (_disposed) return;
+      if (res case Success(:final response)) {
+        final pageItems = response.item ?? const <SpaceArchiveItem>[];
+        final existing = <String>{
+          for (final e in videos)
+            if (e.bvid != null) e.bvid!,
+        };
+        var added = 0;
+        for (final e in pageItems) {
+          final converted = _convertSpaceItem(e);
+          final bvid = converted?.bvid;
+          if (converted == null || bvid == null || bvid.isEmpty) continue;
+          if (existing.add(bvid)) {
+            videos.add(converted);
+            added++;
+          }
+        }
+        _upTotal = response.count ?? _upTotal;
+        _upLastAid = pageItems.isNotEmpty ? pageItems.last.param : _upLastAid;
+        _upNext = response.next;
+        _upHasMore =
+            response.hasNext != false && pageItems.isNotEmpty && added > 0;
+      } else if (res case Error(:final errMsg)) {
+        error.value = errMsg ?? '加载UP主投稿失败';
       }
     } catch (e) {
       if (!_disposed) error.value = e.toString();
@@ -1018,8 +1255,12 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     _disposed = true;
     _audioPlayWorker?.dispose();
     _audioBufferWorker?.dispose();
+    final handler = videoPlayerServiceHandler;
+    final ownsVertical = handler?.verticalOwner == this;
     detachAudioService();
-    videoPlayerServiceHandler?.onVerticalFeedDispose();
+    if (ownsVertical) {
+      handler?.onVerticalFeedDispose();
+    }
     playerPool.onCompleted = null;
     unawaited(playerPool.dispose());
     // 竖屏退出时顺带停掉单例，避免回详情页串音
@@ -1043,13 +1284,19 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     final handler = videoPlayerServiceHandler;
     if (handler == null) return;
     if (!_audioServiceAttached) {
-      _savedOnPlay = handler.onPlay;
-      _savedOnPause = handler.onPause;
-      _savedOnSeek = handler.onSeek;
-      _savedOnSkipToNext = handler.onSkipToNext;
-      _savedOnSkipToPrevious = handler.onSkipToPrevious;
+      // 只有当前没有其它竖屏控制器持有音频服务时才记录接管前的回调。
+      // 从 UP 主投稿页返回时，普通竖屏页此前已经保存了进入前的回调，
+      // 不能把正在退场的 UP 页回调当成恢复目标。
+      if (handler.verticalOwner == null) {
+        _savedOnPlay = handler.onPlay;
+        _savedOnPause = handler.onPause;
+        _savedOnSeek = handler.onSeek;
+        _savedOnSkipToNext = handler.onSkipToNext;
+        _savedOnSkipToPrevious = handler.onSkipToPrevious;
+      }
       _audioServiceAttached = true;
     }
+    handler.verticalOwner = this;
     handler.setVerticalFeedActive(true);
     handler.onPlay = () async {
       await playerPool.play();
@@ -1080,6 +1327,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   void detachAudioService() {
     final handler = videoPlayerServiceHandler;
     if (handler == null) return;
+    if (handler.verticalOwner != this) {
+      _audioServiceAttached = false;
+      return;
+    }
     if (_audioServiceAttached) {
       handler.onPlay = _savedOnPlay;
       handler.onPause = _savedOnPause;
@@ -1088,6 +1339,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       handler.onSkipToPrevious = _savedOnSkipToPrevious;
       _audioServiceAttached = false;
     }
+    handler.verticalOwner = null;
     handler.setVerticalFeedActive(false);
     audioSessionHandler?.clearVertical();
   }
@@ -1106,7 +1358,11 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     if (!_audioServiceAttached) return;
     final handler = videoPlayerServiceHandler;
     final item = currentItem;
-    if (handler == null || item == null) return;
+    if (handler == null ||
+        handler.verticalOwner != this ||
+        item == null) {
+      return;
+    }
     final bvid = item.bvid;
     if (bvid == null || bvid.isEmpty) return;
     final owner = item.owner.name;
@@ -1123,8 +1379,9 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   }
 
   void _syncAudioPlayback() {
+    if (!_audioServiceAttached) return;
     final handler = videoPlayerServiceHandler;
-    if (handler == null) return;
+    if (handler == null || handler.verticalOwner != this) return;
     handler.onVerticalFeedPlayback(
       playing: playerPool.isPlaying.value,
       buffering: playerPool.isBuffering.value,

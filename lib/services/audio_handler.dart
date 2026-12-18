@@ -55,6 +55,10 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
   static const _verticalItemPrefix = 'vertical:';
   MediaItem? _verticalItem;
   bool verticalFeedActive = false;
+  /// 当前接管通知栏/媒体会话的竖屏控制器。
+  /// 竖屏页面互相压栈时，用它判断谁有资格恢复/清除音频服务状态，
+  /// 避免先返回的旧页面被后销毁的页面覆盖。
+  Object? verticalOwner;
 
   bool get _verticalItemIsCurrent =>
       _verticalItem != null && mediaItem.value?.id == _verticalItem!.id;
