@@ -34,7 +34,7 @@ PiliFlow 是基于 [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) 的个�
 - 也可以在 GitHub Actions 的 **Build** 工作流中手动触发构建，从对应运行记录下载 Actions 产物。
 - 仅为 Android 平台提供构建；APK 按 ABI 拆分，请选择与设备匹配的架构（通常是 `arm64-v8a`）。
 
-> 注意：本仓库的签名与官方 PiliPlus 不同，**不能覆盖安装**官方包；如需从官方版本迁移，请先备份数据并卸载旧版本。同为 PiliFlow 的不同版本可以正常升级。
+> 说明：PiliFlow 与官方 PiliPlus 的包名不同，可以同时安装、互不覆盖，**无需卸载官方版**；两者的应用数据相互独立。同为 PiliFlow 的不同版本可以直接升级。
 
 ## 构建
 
