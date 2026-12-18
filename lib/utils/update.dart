@@ -28,16 +28,31 @@ abstract final class Update {
           extra: {'account': const NoAccount()},
         ),
       );
-      if (res.data is Map || res.data.isEmpty) {
+      final raw = res.data;
+      if (raw is! List || raw.isEmpty) {
         if (!isAuto) {
           SmartDialog.showToast('检查更新失败，GitHub接口未返回数据，请检查网络');
         }
         return;
       }
-      final data = res.data[0];
-      final int latest =
-          DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/ 1000;
-      if (BuildConfig.buildTime >= latest) {
+      final releases = raw.cast<Map>();
+      final data = releases.firstWhere(
+        (e) => e['draft'] != true && e['prerelease'] != true,
+        orElse: () => releases.first,
+      );
+      final current = _parseVersion(BuildConfig.versionName);
+      final latest = _parseVersion('${data['tag_name']}');
+      final bool hasUpdate;
+      if (current != null && latest != null) {
+        // CI 的构建时间早于 Release 创建时间，不能再用时间判断版本新旧，
+        // 否则同一个版本也会反复提示更新。优先比较版本标签。
+        hasUpdate = _compareVersion(latest, current) > 0;
+      } else {
+        final int releaseTime =
+            DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/ 1000;
+        hasUpdate = BuildConfig.buildTime < releaseTime;
+      }
+      if (!hasUpdate) {
         if (!isAuto) {
           SmartDialog.showToast('已是最新版本');
         }
@@ -113,6 +128,24 @@ abstract final class Update {
     } catch (e) {
       if (kDebugMode) debugPrint('failed to check update: $e');
     }
+  }
+
+  // 版本号形如 26.1219.2，也兼容 v1.2.3 这类标签。
+  static List<int>? _parseVersion(String? version) {
+    if (version == null) return null;
+    final match = RegExp(r'^[vV]?(\d+(?:\.\d+)*)').firstMatch(version.trim());
+    if (match == null) return null;
+    return match.group(1)!.split('.').map(int.parse).toList();
+  }
+
+  static int _compareVersion(List<int> a, List<int> b) {
+    final length = a.length > b.length ? a.length : b.length;
+    for (var i = 0; i < length; i++) {
+      final av = i < a.length ? a[i] : 0;
+      final bv = i < b.length ? b[i] : 0;
+      if (av != bv) return av.compareTo(bv);
+    }
+    return 0;
   }
 
   // 下载适用于当前系统的安装包
