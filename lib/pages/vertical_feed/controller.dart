@@ -63,6 +63,9 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 面板打开时锁定竖滑；切页时强制关闭，避免评论区闪现
   final panelOpen = false.obs;
 
+  /// UP 主投稿列表从底部弹出时，视频也要像评论区一样抬到上方可见区域。
+  final upSheetOpen = false.obs;
+
   /// 下一次路由暂停由详情页跳转自行处理（边跳转边同步进度）。
   bool skipNextRoutePause = false;
 
@@ -133,6 +136,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   int _freshIdx = 0;
   int _loadToken = 0;
+  Future<void> _speedQueue = Future<void>.value();
   int _swipeHintIndex = -1;
   bool _disposed = false;
   bool _handlingCompletion = false;
@@ -172,6 +176,9 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   bool _upInitialized = false;
   /// 从本页进入 UP 主投稿页时置位；返回时据此等新页退场后再恢复播放。
   bool pendingUpChildReturn = false;
+
+  /// 左滑进入 UP 主投稿前的播放进度，返回本页时显式恢复，避免进度丢失。
+  int? upReturnPositionMs;
 
   bool get isUpMode => _upMid != null;
 
@@ -498,13 +505,29 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       _upLastAid = lastAid;
       _upHasMore = hasMore;
       _upInitialized = true;
+      final startProgressMs = _initialProgressMs;
       currentIndex.value = foundIndex;
       videos.addAll(items);
-      unawaited(playIndex(foundIndex));
+      unawaited(_startUpVideo(foundIndex, startProgressMs));
     } catch (e) {
       if (!_disposed) error.value = e.toString();
     } finally {
       if (!_disposed) loading.value = false;
+    }
+  }
+
+  /// UP 模式首条就是当前正在看的视频。激活后若发现进度没有接上
+  /// （例如连续 playIndex 竞争导致初始 seek 未生效），补一次精确 seek。
+  Future<void> _startUpVideo(int index, int? progressMs) async {
+    await playIndex(index);
+    if (_disposed || currentIndex.value != index) return;
+    final bvid = index < videos.length ? videos[index].bvid : null;
+    if (bvid == null || playerPool.activeBvid.value != bvid) return;
+    final target = progressMs ?? 0;
+    if (target <= 0) return;
+    final actual = playerPool.activePosition.inMilliseconds;
+    if (actual + 1000 < target) {
+      await playerPool.seek(Duration(milliseconds: target));
     }
   }
 
@@ -592,6 +615,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
     ownerName.value = item.owner?.name ?? '';
     ownerMid.value = item.owner?.mid ?? 0;
+    if (isUpMode) {
+      if (ownerMid.value <= 0) ownerMid.value = _upMid ?? 0;
+      if (ownerName.value.isEmpty) ownerName.value = _upName;
+    }
     ownerFace.value = '';
     ownerFans.value = 0;
     likeCount.value = 0;
@@ -703,6 +730,14 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         return;
       }
 
+      // 详情页/设置里选过的速度要落到竖屏播放池，否则新激活的播放器会回到 1.0×，
+      // 长按倍速前的基准速度也会和界面显示不一致。
+      final currentSpeed = player.playbackSpeed;
+      if (currentSpeed > 0) {
+        await playerPool.setSpeed(currentSpeed);
+      }
+      if (_disposed || token != _loadToken) return;
+
       // 强制用本片 timelength，避免仍显示上一条 / 详情页时长
       if (timeLength != null && timeLength > 0) {
         playerPool.durationSec.value = (timeLength / 1000).round();
@@ -715,7 +750,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       // 元数据与相邻 URL 预取放到起播之后，避免和首帧抢资源
       unawaited(_loadRelation(bvid, token));
       unawaited(_loadIntro(bvid, token));
-      unawaited(_loadOwnerInfo(item.owner?.mid, token));
+      unawaited(_loadOwnerInfo(ownerMid.value, token));
       unawaited(_prefetchAround(index));
 
       // 同步预开相邻，并回收远离的槽
@@ -873,18 +908,55 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
           favCount.value = (s.favorite ?? 0).toInt();
           shareCount.value = (s.share ?? 0).toInt();
         }
-        final name = response.owner?.name;
+        final owner = response.owner;
+        final name = owner?.name;
+        final mid = owner?.mid;
+        final current = currentItem;
         if (name != null && name.isNotEmpty) {
           ownerName.value = name;
+          if (current != null && current.bvid == bvid) {
+            current.owner.name = name;
+          }
           _syncAudioMedia();
         }
-        final mid = response.owner?.mid;
         if (mid != null && mid > 0) {
           ownerMid.value = mid;
+          if (current != null && current.bvid == bvid) {
+            current.owner.mid = mid;
+          }
           unawaited(_loadOwnerInfo(mid, token));
         }
       }
     } catch (_) {}
+  }
+
+  /// 刚进入竖屏时 UP 主信息可能还没回来（首页竖屏卡片、详情页跳转等场景），
+  /// 左滑前兜底补拉一次视频简介，避免直接提示“无法获取UP主信息”。
+  Future<int> resolveOwnerMid() async {
+    if (ownerMid.value > 0) return ownerMid.value;
+    final startItem = currentItem;
+    final bvid = startItem?.bvid;
+    if (bvid == null || bvid.isEmpty) return 0;
+    try {
+      final res = await VideoHttp.videoIntro(bvid: bvid);
+      if (_disposed || currentItem?.bvid != bvid) return 0;
+      if (res case Success(:final response)) {
+        final owner = response.owner;
+        final name = owner?.name;
+        final mid = owner?.mid;
+        if (name != null && name.isNotEmpty) {
+          ownerName.value = name;
+          if (startItem != null) startItem.owner.name = name;
+        }
+        if (mid != null && mid > 0) {
+          ownerMid.value = mid;
+          if (startItem != null) startItem.owner.mid = mid;
+          unawaited(_loadOwnerInfo(mid, _loadToken));
+          _syncAudioMedia();
+        }
+      }
+    } catch (_) {}
+    return ownerMid.value;
   }
 
   Future<void> _loadOwnerInfo(int? mid, int token) async {
@@ -1245,9 +1317,18 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     await playerPool.seek(d);
   }
 
-  Future<void> setPlaybackSpeed(double speed) async {
-    await player.setPlaybackSpeed(speed);
-    await playerPool.setSpeed(speed);
+  Future<void> setPlaybackSpeed(double speed) {
+    // 长按开始/结束可能在同一帧内连续切换速度，串行执行避免旧的倍速
+    // 任务晚到把已经恢复的速度又覆盖回去。
+    final task = _speedQueue.then((_) async {
+      if (_disposed) return;
+      try {
+        await player.setPlaybackSpeed(speed);
+        await playerPool.setSpeed(speed);
+      } catch (_) {}
+    });
+    _speedQueue = task;
+    return task;
   }
 
   void disposePlayer() {

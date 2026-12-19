@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
 import 'package:PiliPlus/common/widgets/custom_icon.dart';
 import 'package:PiliPlus/common/widgets/flutter/refresh_indicator.dart';
@@ -35,6 +36,7 @@ import 'package:get/get.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
+/// 评论区与 UP 主投稿面板共用同一高度，避免两套面板高度不一致。
 const double _commentPanelHeightFactor = 0.62;
 
 class VerticalFeedPage extends StatefulWidget {
@@ -118,12 +120,21 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
 
   Future<void> _showUpVideosSheet() async {
     if (!controller.isUpMode) return;
-    final selected = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => _UpVideosSheet(controller: controller),
-    );
+    // 面板与视频上台联动：先收起其它面板，再让视频缩进上方可见区域。
+    controller.closePanel();
+    controller.upSheetOpen.value = true;
+    int? selected;
+    try {
+      selected = await showModalBottomSheet<int>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        barrierColor: Colors.transparent,
+        builder: (context) => _UpVideosSheet(controller: controller),
+      );
+    } finally {
+      controller.upSheetOpen.value = false;
+    }
     if (!mounted || selected == null) return;
     if (selected == -1) {
       final mid = controller.ownerMid.value;
@@ -231,9 +242,20 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     controller.attachAudioService();
     final resume = _resumeAfterRoute;
     _resumeAfterRoute = false;
+    final pendingUp = controller.pendingUpChildReturn;
+    final resumePositionMs =
+        pendingUp ? controller.upReturnPositionMs : null;
+    controller.pendingUpChildReturn = false;
+    controller.upReturnPositionMs = null;
+    if (resumePositionMs != null && resumePositionMs > 0) {
+      unawaited(
+        controller.playerPool.seek(
+          Duration(milliseconds: resumePositionMs),
+        ),
+      );
+    }
     if (resume) {
-      if (controller.pendingUpChildReturn) {
-        controller.pendingUpChildReturn = false;
+      if (pendingUp) {
         // UP 主投稿页还在退场动画中时，它的播放器池仍在出声。
         // 等它释放后再恢复旧页，避免两个池短暂同时播放。
         final epoch = _routeEpoch;
@@ -246,8 +268,6 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
       } else {
         unawaited(controller.playerPool.play());
       }
-    } else {
-      controller.pendingUpChildReturn = false;
     }
   }
 
@@ -453,8 +473,10 @@ class _VideoPageState extends State<_VideoPage>
   Worker? _indexWorker;
   Worker? _bufferWorker;
   Worker? _settingsWorker;
+  Worker? _upSheetWorker;
 
   double? _previousSpeed;
+  double _boostSpeed = 3.0;
   bool _speedBoostActive = false;
   bool _showBuffering = false;
   Timer? _bufferTimer;
@@ -519,8 +541,13 @@ class _VideoPageState extends State<_VideoPage>
       }
     });
 
+    _upSheetWorker = ever(controller.upSheetOpen, (_) {
+      if (mounted) setState(() {});
+    });
+
     _indexWorker = ever(controller.currentIndex, (index) {
       if (index != widget.index) {
+        if (_speedBoostActive) unawaited(_stopFastPlayback());
         _closeReplyReplyPanel();
         if (mounted) {
           setState(() {
@@ -541,16 +568,23 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   Future<void> _startFastPlayback() async {
-    if (_speedBoostActive || !controller.ready.value) return;
-    // 竖屏实际播放使用 playerPool，不能用详情页单例的状态判断
-    if (!controller.playerPool.isPlaying.value) return;
+    if (_speedBoostActive || _panel != 0 || controller.upSheetOpen.value) {
+      return;
+    }
+    final pool = controller.playerPool;
+    if (pool.activePlayer == null) return;
 
-    _previousSpeed = controller.player.playbackSpeed;
+    final baseSpeed = pool.activeRate;
+    final boostSpeed = controller.player.enableAutoLongPressSpeed
+        ? baseSpeed * 2
+        : controller.player.longPressSpeed;
+    _previousSpeed = baseSpeed;
+    _boostSpeed = boostSpeed;
     _speedBoostActive = true;
 
     if (mounted) setState(() {});
 
-    await controller.setPlaybackSpeed(3.0);
+    await controller.setPlaybackSpeed(boostSpeed);
   }
 
   Future<void> _stopFastPlayback() async {
@@ -1209,6 +1243,7 @@ class _VideoPageState extends State<_VideoPage>
     _indexWorker?.dispose();
     _bufferWorker?.dispose();
     _settingsWorker?.dispose();
+    _upSheetWorker?.dispose();
     _bufferTimer?.cancel();
     _bufferPulse.dispose();
 
@@ -1234,17 +1269,24 @@ class _VideoPageState extends State<_VideoPage>
     if (_enteringUpMode || controller.isUpMode || _panel != 0) return;
     if (controller.currentIndex.value != widget.index) return;
     final item = controller.videos[widget.index];
-    final mid = item.owner?.mid ?? controller.ownerMid.value;
-    if (mid <= 0) {
-      SmartDialog.showToast('无法获取UP主信息');
-      return;
-    }
-    final name = controller.ownerName.value.isNotEmpty
-        ? controller.ownerName.value
-        : (item.owner?.name ?? '');
     _enteringUpMode = true;
-    controller.pendingUpChildReturn = true;
     try {
+      var mid = item.owner?.mid ?? 0;
+      if (mid <= 0) mid = controller.ownerMid.value;
+      if (mid <= 0) mid = await controller.resolveOwnerMid();
+      if (!mounted || controller.currentIndex.value != widget.index) return;
+      if (mid <= 0) {
+        SmartDialog.showToast('无法获取UP主信息');
+        return;
+      }
+      final name = controller.ownerName.value.isNotEmpty
+          ? controller.ownerName.value
+          : (item.owner?.name ?? '');
+      item.owner.mid = mid;
+      if (name.isNotEmpty) item.owner.name = name;
+      final positionMs = controller.playerPool.activePosition.inMilliseconds;
+      controller.pendingUpChildReturn = true;
+      controller.upReturnPositionMs = positionMs;
       final nav = Get.toNamed(
         '/verticalFeed',
         preventDuplicates: false,
@@ -1254,19 +1296,24 @@ class _VideoPageState extends State<_VideoPage>
           'upStartItem': item,
           'upOwnerFace': controller.ownerFace.value,
           'upOwnerFans': controller.ownerFans.value,
-          'upProgress': controller.playerPool.activePosition.inMilliseconds,
+          'upProgress': positionMs,
         },
       );
       if (nav == null) {
         controller.pendingUpChildReturn = false;
+        controller.upReturnPositionMs = null;
       }
       nav?.whenComplete(() {
         if (mounted) _enteringUpMode = false;
       });
     } catch (_) {
-      _enteringUpMode = false;
       controller.pendingUpChildReturn = false;
+      controller.upReturnPositionMs = null;
       rethrow;
+    } finally {
+      if (!controller.pendingUpChildReturn) {
+        _enteringUpMode = false;
+      }
     }
   }
 
@@ -1290,9 +1337,13 @@ class _VideoPageState extends State<_VideoPage>
 
         final danmakuTop = topInset + 48.0;
         final commentOpen = _panel == 3;
+        final upSheetOpen = controller.upSheetOpen.value;
+        final lifted = commentOpen || upSheetOpen;
         final commentPanelHeight =
             commentOpen ? height * _commentPanelHeightFactor : 0.0;
-        final videoAreaHeight = height - commentPanelHeight;
+        final liftedHeight =
+            lifted ? height * _commentPanelHeightFactor : 0.0;
+        final videoAreaHeight = height - liftedHeight;
 
         return MiniScaffold(
           key: _replyMiniScaffoldKey,
@@ -1303,8 +1354,31 @@ class _VideoPageState extends State<_VideoPage>
                 child: ColoredBox(color: Colors.black),
               ),
               Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
+                child: RawGestureDetector(
+                  gestures: _panel == 0
+                      ? {
+                          LongPressGestureRecognizer:
+                              GestureRecognizerFactoryWithHandlers<
+                                  LongPressGestureRecognizer>(
+                            () => LongPressGestureRecognizer(
+                              duration: controller.player.enableTapDm
+                                  ? const Duration(milliseconds: 300)
+                                  : null,
+                            ),
+                            (instance) {
+                              instance
+                                ..onLongPressStart =
+                                    ((_) => _startFastPlayback())
+                                ..onLongPressEnd =
+                                    ((_) => _stopFastPlayback())
+                                ..onLongPressCancel =
+                                    (() => _stopFastPlayback());
+                            },
+                          ),
+                        }
+                      : null,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
                   onTapDown: (details) {
                     _lastTapGlobalY = details.globalPosition.dy;
                   },
@@ -1322,9 +1396,6 @@ class _VideoPageState extends State<_VideoPage>
                     _toggleImmersive();
                   },
                   onDoubleTap: _handleDoubleTap,
-                  onLongPressStart: (_) => _startFastPlayback(),
-                  onLongPressEnd: (_) => _stopFastPlayback(),
-                  onLongPressCancel: _stopFastPlayback,
                   onHorizontalDragStart: (details) {
                     _horizontalDragDistance = 0;
                     final screenHeight = MediaQuery.sizeOf(context).height;
@@ -1373,8 +1444,8 @@ class _VideoPageState extends State<_VideoPage>
                         final videoLandscape = vw > 0 && vh > 0 && vw > vh;
 
                         final Widget fittedVideo;
-                        if (commentOpen && vw > 0 && vh > 0) {
-                          // 评论区打开时把完整画面缩进上方区域，
+                        if (lifted && vw > 0 && vh > 0) {
+                          // 面板打开时把完整画面缩进上方区域，
                           // 横屏/竖屏/方屏都按真实比例居中显示。
                           fittedVideo = Center(
                             child: AspectRatio(
@@ -1458,7 +1529,7 @@ class _VideoPageState extends State<_VideoPage>
                           left: 0,
                           right: 0,
                           top: danmakuTop,
-                          bottom: commentPanelHeight,
+                          bottom: liftedHeight,
                           child: IgnorePointer(
                             child: PlDanmaku(
                               cid: cid,
@@ -1477,8 +1548,10 @@ class _VideoPageState extends State<_VideoPage>
                           ),
                         );
                       }),
-                      if (!_immersive)
-                      Positioned.fill(
+                      // 视频抬到上方看评论区/UP 投稿时不再叠半透明黑渐变，
+                      // 让画面保持正常亮度。
+                      if (!_immersive && !lifted)
+                        Positioned.fill(
                         child: IgnorePointer(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
@@ -1647,7 +1720,7 @@ class _VideoPageState extends State<_VideoPage>
                               const SizedBox(height: 8),
                               Text(
                                 widget.title,
-                                maxLines: compact ? 2 : 3,
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: Colors.white,
@@ -1790,8 +1863,8 @@ class _VideoPageState extends State<_VideoPage>
                                 color: Colors.black54,
                                 borderRadius: BorderRadius.circular(20),
                               ),
-                              child: const Text(
-                                '3.0倍速中',
+                              child: Text(
+                                '${_boostSpeed.toStringAsFixed(1)}倍速中',
                                 style: TextStyle(
                                   color: Colors.white,
                                   fontSize: 19,
@@ -2051,6 +2124,7 @@ class _VideoPageState extends State<_VideoPage>
                     ],
                   ),
                 ),
+                ),
               ),
 
               // 评论、投币、播放设置面板。
@@ -2071,7 +2145,10 @@ class _VideoPageState extends State<_VideoPage>
                           onTap: _closePanel,
                           behavior: HitTestBehavior.opaque,
                           child: Container(
-                            color: Colors.black54,
+                            // 评论区只保留点击空白关闭，不再用黑色蒙层压暗视频。
+                            color: _panel == 3
+                                ? Colors.transparent
+                                : Colors.black54,
                           ),
                         ),
                       ),
@@ -2804,16 +2881,18 @@ class _UpVideosSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isDark = scheme.brightness == Brightness.dark;
-    final sheetHeight = MediaQuery.sizeOf(context).height * 0.72;
-    return SafeArea(
-      top: false,
-      child: Container(
-        height: sheetHeight,
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF1C1C1E) : scheme.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-        ),
+    final media = MediaQuery.of(context);
+    final sheetHeight = media.size.height * _commentPanelHeightFactor;
+    final bottomInset = media.padding.bottom;
+    return Container(
+      height: sheetHeight,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1C1C1E) : scheme.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: bottomInset),
         child: Column(
           children: [
             const SizedBox(height: 8),

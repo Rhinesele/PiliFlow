@@ -66,6 +66,8 @@ class VideoCardV extends StatelessWidget {
                 'cid': cid,
                 'title': videoItem.title,
                 'cover': videoItem.cover,
+                'ownerName': videoItem.owner.name,
+                'ownerMid': videoItem.owner.mid,
               },
             );
           } else {

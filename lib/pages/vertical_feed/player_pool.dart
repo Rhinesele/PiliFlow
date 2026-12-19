@@ -139,6 +139,15 @@ class VerticalFeedPlayerPool {
 
   Player? get activePlayer => activeSlot?.player;
 
+  /// 当前正在出声的播放器实际速度，长按倍速结束时按它恢复。
+  double get activeRate {
+    try {
+      return activePlayer?.state.rate ?? 1.0;
+    } catch (_) {
+      return 1.0;
+    }
+  }
+
   Future<FeedPlayerSlot> _createSlot() async {
     final opt = <String, String>{
       'video-sync': Pref.videoSync,
