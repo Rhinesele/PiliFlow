@@ -1355,28 +1355,27 @@ class _VideoPageState extends State<_VideoPage>
               ),
               Positioned.fill(
                 child: RawGestureDetector(
-                  gestures: _panel == 0
-                      ? {
-                          LongPressGestureRecognizer:
-                              GestureRecognizerFactoryWithHandlers<
-                                  LongPressGestureRecognizer>(
-                            () => LongPressGestureRecognizer(
-                              duration: controller.player.enableTapDm
-                                  ? const Duration(milliseconds: 300)
-                                  : null,
-                            ),
-                            (instance) {
-                              instance
-                                ..onLongPressStart =
-                                    ((_) => _startFastPlayback())
-                                ..onLongPressEnd =
-                                    ((_) => _stopFastPlayback())
-                                ..onLongPressCancel =
-                                    (() => _stopFastPlayback());
-                            },
-                          ),
-                        }
-                      : null,
+                  gestures: <Type, GestureRecognizerFactory>{
+                    if (_panel == 0)
+                      LongPressGestureRecognizer:
+                          GestureRecognizerFactoryWithHandlers<
+                              LongPressGestureRecognizer>(
+                        () => LongPressGestureRecognizer(
+                          duration: controller.player.enableTapDm
+                              ? const Duration(milliseconds: 300)
+                              : null,
+                        ),
+                        (instance) {
+                          instance
+                            ..onLongPressStart =
+                                ((_) => _startFastPlayback())
+                            ..onLongPressEnd =
+                                ((_) => _stopFastPlayback())
+                            ..onLongPressCancel =
+                                (() => _stopFastPlayback());
+                        },
+                      ),
+                  },
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                   onTapDown: (details) {
