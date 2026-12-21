@@ -221,6 +221,7 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag }}
           name: ${{ github.event.inputs.tag }}
+          generate_release_notes: true
           files: |
             PiliFlow_linux_*.tar.gz
             PiliFlow_linux_*.deb

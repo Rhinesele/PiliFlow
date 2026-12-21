@@ -12,6 +12,7 @@ import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/models_new/space/space_archive/item.dart';
 import 'package:PiliPlus/pages/common/common_controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_meta.dart';
 import 'package:PiliPlus/pages/vertical_feed/player_pool.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
@@ -66,6 +67,9 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// UP 主投稿列表从底部弹出时，视频也要像评论区一样抬到上方可见区域。
   final upSheetOpen = false.obs;
 
+  /// 当前页是否处于沉浸模式。顶部常驻的弹幕输入栏据此隐藏。
+  final immersive = false.obs;
+
   /// 下一次路由暂停由详情页跳转自行处理（边跳转边同步进度）。
   bool skipNextRoutePause = false;
 
@@ -112,10 +116,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     }
   }
 
-  final Map<String, bool> _likeCache = {};
-  final Map<String, bool> _coinCache = {};
-  final Map<String, bool> _favCache = {};
-  final Map<String, bool> _followCache = {};
+  final Map<String, FeedVideoMeta> _metaCache = {};
+  final Map<String, Future<void>> _introFutures = {};
+  final Map<String, Future<void>> _relationFutures = {};
+  final Map<int, Future<void>> _ownerFutures = {};
   final Map<int, ({String face, int fans, String name})> _ownerCache = {};
 
   int? _defaultFavFolderId;
@@ -167,6 +171,8 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   // ===== UP 主投稿模式 =====
   int? _upMid;
   String _upName = '';
+  String _upOwnerFace = '';
+  int _upOwnerFans = 0;
   String _upStartBvid = '';
   RcmdVideoItemAppModel? _upStartItem;
   int _upTotal = 0;
@@ -194,6 +200,105 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   int get upTotalCount {
     final total = _upTotal;
     return total > 0 ? total : videos.length;
+  }
+
+  FeedVideoMeta? get currentMeta {
+    final bvid = currentItem?.bvid;
+    if (bvid == null || bvid.isEmpty) return null;
+    return _metaCache[bvid];
+  }
+
+  FeedVideoMeta metaForBvid(String? bvid) {
+    final key = bvid ?? '';
+    return _metaCache.putIfAbsent(key, () => FeedVideoMeta(bvid: key));
+  }
+
+  RcmdVideoItemAppModel? _itemForBvid(String bvid) {
+    for (final item in videos) {
+      if (item.bvid == bvid) return item;
+    }
+    return null;
+  }
+
+  /// 初始化并填入能从列表项/已有缓存直接拿到的元数据。
+  ///
+  /// 切换视频时优先调用它，让页面在首帧就能显示标题、作者等已有信息，
+  /// 而不是先把所有字段清空再等网络回来。
+  FeedVideoMeta _ensureMetaForItem(RcmdVideoItemAppModel item) {
+    final meta = metaForBvid(item.bvid);
+    final owner = item.owner;
+    final name = owner.name;
+    if (meta.ownerName.value.isEmpty && name != null && name.isNotEmpty) {
+      meta.ownerName.value = name;
+    }
+    final mid = owner.mid;
+    if (meta.ownerMid.value <= 0 && mid != null && mid > 0) {
+      meta.ownerMid.value = mid;
+    }
+    if (isUpMode) {
+      final upMid = _upMid;
+      if (upMid != null && meta.ownerMid.value <= 0) {
+        meta.ownerMid.value = upMid;
+      }
+      if (meta.ownerName.value.isEmpty && _upName.isNotEmpty) {
+        meta.ownerName.value = _upName;
+      }
+      if (meta.ownerFace.value.isEmpty && _upOwnerFace.isNotEmpty) {
+        meta.ownerFace.value = _upOwnerFace;
+      }
+      if (meta.ownerFans.value <= 0 && _upOwnerFans > 0) {
+        meta.ownerFans.value = _upOwnerFans;
+      }
+    }
+
+    final ownerId = meta.ownerMid.value;
+    if (ownerId > 0) {
+      final cached = _ownerCache[ownerId];
+      if (cached != null) {
+        if (meta.ownerFace.value.isEmpty) {
+          meta.ownerFace.value = cached.face;
+        }
+        if (meta.ownerFans.value <= 0) {
+          meta.ownerFans.value = cached.fans;
+        }
+        if (meta.ownerName.value.isEmpty && cached.name.isNotEmpty) {
+          meta.ownerName.value = cached.name;
+        }
+        meta.ownerLoaded = true;
+      }
+    }
+    return meta;
+  }
+
+  /// 把某个视频的元数据同步到全局"当前视频"状态。
+  ///
+  /// 页面自身直接订阅 [FeedVideoMeta]，这里只是为了兼容音视频通知栏、
+  /// UP 主投稿面板等仍然按当前视频读取的组件。
+  void _syncCurrentGlobals(FeedVideoMeta meta) {
+    final bvid = currentItem?.bvid;
+    if (bvid == null || bvid != meta.bvid) return;
+    if (!identical(_metaCache[bvid], meta)) return;
+    ownerName.value = meta.ownerName.value;
+    ownerMid.value = meta.ownerMid.value;
+    ownerFace.value = meta.ownerFace.value;
+    ownerFans.value = meta.ownerFans.value;
+    likeCount.value = meta.likeCount.value;
+    replyCount.value = meta.replyCount.value;
+    coinCount.value = meta.coinCount.value;
+    favCount.value = meta.favCount.value;
+    shareCount.value = meta.shareCount.value;
+    liked.value = meta.liked.value;
+    coined.value = meta.coined.value;
+    faved.value = meta.faved.value;
+    disliked.value = meta.disliked.value;
+    followed.value = meta.followed.value;
+  }
+
+  void _clearMetaCache() {
+    _metaCache.clear();
+    _introFutures.clear();
+    _relationFutures.clear();
+    _ownerFutures.clear();
   }
 
   @override
@@ -241,6 +346,8 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         final fans = args['upOwnerFans'];
         final faceStr = face is String ? face : '';
         final fansInt = fans is num ? fans.toInt() : 0;
+        _upOwnerFace = faceStr;
+        _upOwnerFans = fansInt;
         ownerMid.value = upMid;
         if (_upName.isNotEmpty) ownerName.value = _upName;
         if (faceStr.isNotEmpty) ownerFace.value = faceStr;
@@ -285,6 +392,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
             'up_id': args['ownerMid'] ?? 0,
           },
         });
+        _ensureMetaForItem(item);
         videos.add(item);
         unawaited(playIndex(0));
         unawaited(loadMore());
@@ -351,6 +459,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   @override
   Future<void> onRefresh() async {
+    _clearMetaCache();
     if (_upMid != null) {
       videos.clear();
       currentIndex.value = 0;
@@ -369,10 +478,6 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     _freshIdx = 0;
     ready.value = false;
     error.value = null;
-    _likeCache.clear();
-    _coinCache.clear();
-    _favCache.clear();
-    _followCache.clear();
     await loadMore();
   }
 
@@ -395,8 +500,12 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         if (response.isNotEmpty) {
           final wasEmpty = videos.isEmpty;
           videos.addAll(response);
+          for (final item in response) {
+            _ensureMetaForItem(item);
+          }
           _freshIdx += response.length;
           if (wasEmpty) unawaited(playIndex(0));
+          unawaited(_prefetchMetaAround(currentIndex.value));
         }
       } else if (res case Error(:final errMsg)) {
         error.value = errMsg;
@@ -508,6 +617,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       final startProgressMs = _initialProgressMs;
       currentIndex.value = foundIndex;
       videos.addAll(items);
+      for (final item in items) {
+        _ensureMetaForItem(item);
+      }
+      unawaited(_prefetchMetaAround(foundIndex));
       unawaited(_startUpVideo(foundIndex, startProgressMs));
     } catch (e) {
       if (!_disposed) error.value = e.toString();
@@ -558,6 +671,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
           if (converted == null || bvid == null || bvid.isEmpty) continue;
           if (existing.add(bvid)) {
             videos.add(converted);
+            _ensureMetaForItem(converted);
             added++;
           }
         }
@@ -566,6 +680,9 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         _upNext = response.next;
         _upHasMore =
             response.hasNext != false && pageItems.isNotEmpty && added > 0;
+        if (added > 0) {
+          unawaited(_prefetchMetaAround(currentIndex.value));
+        }
       } else if (res case Error(:final errMsg)) {
         error.value = errMsg ?? '加载UP主投稿失败';
       }
@@ -613,30 +730,17 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       ready.value = false;
     }
 
-    ownerName.value = item.owner?.name ?? '';
-    ownerMid.value = item.owner?.mid ?? 0;
-    if (isUpMode) {
-      if (ownerMid.value <= 0) ownerMid.value = _upMid ?? 0;
-      if (ownerName.value.isEmpty) ownerName.value = _upName;
-    }
-    ownerFace.value = '';
-    ownerFans.value = 0;
-    likeCount.value = 0;
-    replyCount.value = 0;
-    coinCount.value = 0;
-    favCount.value = 0;
-    shareCount.value = 0;
-    followed.value = false;
+    // 直接绑定已缓存/预取的元数据，避免先清空再异步填回造成闪烁。
+    final meta = _ensureMetaForItem(item);
+    _syncCurrentGlobals(meta);
+    // 当前视频元数据和下一条的元数据都尽早开始取，切页时直接绑定缓存。
+    unawaited(_prefetchMeta(item));
+    unawaited(_prefetchMetaAround(index));
 
     if (bvid == null || cid == null) {
       error.value = '该视频缺少播放信息';
       return;
     }
-
-    liked.value = _likeCache[bvid] ?? false;
-    coined.value = _coinCache[bvid] ?? false;
-    faved.value = _favCache[bvid] ?? false;
-    followed.value = _followCache[bvid] ?? false;
 
     try {
       String? videoUrl;
@@ -747,10 +851,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       _syncAudioMedia();
       _syncAudioPlayback();
 
-      // 元数据与相邻 URL 预取放到起播之后，避免和首帧抢资源
-      unawaited(_loadRelation(bvid, token));
-      unawaited(_loadIntro(bvid, token));
-      unawaited(_loadOwnerInfo(ownerMid.value, token));
+      // 相邻视频的地址预取放到起播之后，避免和首帧抢资源。
       unawaited(_prefetchAround(index));
 
       // 同步预开相邻，并回收远离的槽
@@ -806,6 +907,12 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 视图在滚动超过当前页约 20% 时调用：提前准备并静音预播目标页。
   void onPageScrollHint(int index) {
     if (_disposed || index < 0 || index >= videos.length) return;
+    if (index != currentIndex.value) {
+      final hintItem = videos[index];
+      if (hintItem.bvid?.isNotEmpty == true) {
+        unawaited(_prefetchMeta(hintItem));
+      }
+    }
     if (playerPool.maxSlots <= 1) return;
     if (index == currentIndex.value) {
       cancelScrollHint();
@@ -862,69 +969,106 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     ));
   }
 
-  Future<void> _loadRelation(String bvid, int token) async {
+  Future<void> _ensureRelation(String bvid) {
+    final meta = _metaCache[bvid] ?? metaForBvid(bvid);
+    if (meta.relationLoaded) return Future.value();
+    final existing = _relationFutures[bvid];
+    if (existing != null) return existing;
+    final future = _fetchRelation(bvid, meta);
+    _relationFutures[bvid] = future;
+    unawaited(future.whenComplete(() {
+      if (identical(_relationFutures[bvid], future)) {
+        _relationFutures.remove(bvid);
+      }
+    }));
+    return future;
+  }
+
+  Future<void> _fetchRelation(String bvid, FeedVideoMeta meta) async {
     try {
       final res = await VideoHttp.videoRelation(bvid: bvid);
-      if (_disposed || token != _loadToken) return;
+      if (_disposed || !identical(_metaCache[bvid], meta)) return;
       if (res case Success(:final response)) {
-        final like = response.like ?? false;
-        final coin = (response.coin ?? 0) > 0;
-        final fav = response.favorite ?? false;
-        final dislike = response.dislike ?? false;
-        final attention = response.attention ?? false;
-        _likeCache[bvid] = like;
-        _coinCache[bvid] = coin;
-        _favCache[bvid] = fav;
-        _followCache[bvid] = attention;
-        liked.value = like;
-        coined.value = coin;
-        faved.value = fav;
-        disliked.value = dislike;
-        followed.value = attention;
+        meta.liked.value = response.like ?? false;
+        meta.coined.value = (response.coin ?? 0) > 0;
+        meta.faved.value = response.favorite ?? false;
+        meta.disliked.value = response.dislike ?? false;
+        meta.followed.value = response.attention ?? false;
+        meta.relationLoaded = true;
+        _syncCurrentGlobals(meta);
       }
     } catch (_) {}
   }
 
-  Future<void> _loadIntro(String bvid, int token) async {
+  Future<void> _ensureIntro(
+    String bvid, {
+    RcmdVideoItemAppModel? item,
+  }) {
+    final meta = _metaCache[bvid] ?? metaForBvid(bvid);
+    if (meta.introLoaded) return Future.value();
+    final existing = _introFutures[bvid];
+    if (existing != null) return existing;
+    final future = _fetchIntro(bvid, meta, item);
+    _introFutures[bvid] = future;
+    unawaited(future.whenComplete(() {
+      if (identical(_introFutures[bvid], future)) {
+        _introFutures.remove(bvid);
+      }
+    }));
+    return future;
+  }
+
+  Future<void> _fetchIntro(
+    String bvid,
+    FeedVideoMeta meta,
+    RcmdVideoItemAppModel? item,
+  ) async {
     try {
       final res = await VideoHttp.videoIntro(bvid: bvid);
-      if (_disposed || token != _loadToken) return;
+      if (_disposed || !identical(_metaCache[bvid], meta)) return;
       if (res case Success(:final response)) {
+        final current = item ?? _itemForBvid(bvid);
         final pic = response.pic;
-        if (pic != null && pic.isNotEmpty) {
-          final item = currentItem;
-          if (item != null &&
-              item.bvid == bvid &&
-              (item.cover == null || item.cover!.isEmpty)) {
-            item.cover = pic;
+        if (pic != null &&
+            pic.isNotEmpty &&
+            current != null &&
+            (current.cover == null || current.cover!.isEmpty)) {
+          current.cover = pic;
+          if (currentItem?.bvid == bvid) {
             _syncAudioMedia();
           }
         }
         final s = response.stat;
         if (s != null) {
-          likeCount.value = (s.like ?? 0).toInt();
-          replyCount.value = (s.reply ?? 0).toInt();
-          coinCount.value = (s.coin ?? 0).toInt();
-          favCount.value = (s.favorite ?? 0).toInt();
-          shareCount.value = (s.share ?? 0).toInt();
+          meta.likeCount.value = (s.like ?? 0).toInt();
+          meta.replyCount.value = (s.reply ?? 0).toInt();
+          meta.coinCount.value = (s.coin ?? 0).toInt();
+          meta.favCount.value = (s.favorite ?? 0).toInt();
+          meta.shareCount.value = (s.share ?? 0).toInt();
         }
         final owner = response.owner;
         final name = owner?.name;
-        final mid = owner?.mid;
-        final current = currentItem;
         if (name != null && name.isNotEmpty) {
-          ownerName.value = name;
-          if (current != null && current.bvid == bvid) {
+          meta.ownerName.value = name;
+          if (current != null) {
             current.owner.name = name;
           }
-          _syncAudioMedia();
         }
+        final mid = owner?.mid;
         if (mid != null && mid > 0) {
-          ownerMid.value = mid;
-          if (current != null && current.bvid == bvid) {
+          meta.ownerMid.value = mid;
+          if (current != null) {
             current.owner.mid = mid;
           }
-          unawaited(_loadOwnerInfo(mid, token));
+        }
+        meta.introLoaded = true;
+        _syncCurrentGlobals(meta);
+        if (currentItem?.bvid == bvid) {
+          _syncAudioMedia();
+        }
+        final ownerId = mid ?? meta.ownerMid.value;
+        if (ownerId > 0) {
+          unawaited(_ensureOwnerInfo(ownerId));
         }
       }
     } catch (_) {}
@@ -933,56 +1077,55 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 刚进入竖屏时 UP 主信息可能还没回来（首页竖屏卡片、详情页跳转等场景），
   /// 左滑前兜底补拉一次视频简介，避免直接提示“无法获取UP主信息”。
   Future<int> resolveOwnerMid() async {
-    if (ownerMid.value > 0) return ownerMid.value;
-    final startItem = currentItem;
-    final bvid = startItem?.bvid;
-    if (bvid == null || bvid.isEmpty) return 0;
-    try {
-      final res = await VideoHttp.videoIntro(bvid: bvid);
-      if (_disposed || currentItem?.bvid != bvid) return 0;
-      if (res case Success(:final response)) {
-        final owner = response.owner;
-        final name = owner?.name;
-        final mid = owner?.mid;
-        if (name != null && name.isNotEmpty) {
-          ownerName.value = name;
-          if (startItem != null) startItem.owner.name = name;
-        }
-        if (mid != null && mid > 0) {
-          ownerMid.value = mid;
-          if (startItem != null) startItem.owner.mid = mid;
-          unawaited(_loadOwnerInfo(mid, _loadToken));
-          _syncAudioMedia();
-        }
-      }
-    } catch (_) {}
-    return ownerMid.value;
+    final item = currentItem;
+    final bvid = item?.bvid;
+    if (item == null || bvid == null || bvid.isEmpty) return 0;
+    final meta = _ensureMetaForItem(item);
+    if (meta.ownerMid.value > 0) return meta.ownerMid.value;
+    await _ensureIntro(bvid, item: item);
+    return meta.ownerMid.value;
   }
 
-  Future<void> _loadOwnerInfo(int? mid, int token) async {
-    if (mid == null || mid <= 0) return;
-    final cached = _ownerCache[mid];
+  Future<void> _ensureOwnerInfo(int? mid) {
+    final id = mid ?? 0;
+    if (id <= 0) return Future.value();
+    final cached = _ownerCache[id];
     if (cached != null) {
-      if (!_disposed && token == _loadToken) {
-        ownerFace.value = cached.face;
-        ownerFans.value = cached.fans;
-        if (cached.name.isNotEmpty) ownerName.value = cached.name;
-      }
-      return;
+      _applyOwnerToMetas(id, cached.face, cached.fans, cached.name);
+      return Future.value();
     }
+    final existing = _ownerFutures[id];
+    if (existing != null) return existing;
+    final future = _fetchOwnerInfo(id);
+    _ownerFutures[id] = future;
+    unawaited(future.whenComplete(() {
+      if (identical(_ownerFutures[id], future)) {
+        _ownerFutures.remove(id);
+      }
+    }));
+    return future;
+  }
+
+  Future<void> _fetchOwnerInfo(int mid) async {
     try {
       final res = await MemberHttp.memberCardInfo(mid: mid);
-      if (_disposed || token != _loadToken) return;
+      if (_disposed) return;
       if (res case Success(:final response)) {
         final face = response.card?.face ?? '';
         final fans = response.follower ?? 0;
-        final name = response.card?.name ?? ownerName.value;
+        final name = response.card?.name ?? '';
         _ownerCache[mid] = (face: face, fans: fans, name: name);
-        ownerFace.value = face;
-        ownerFans.value = fans;
-        if (name.isNotEmpty) ownerName.value = name;
+        _applyOwnerToMetas(mid, face, fans, name);
       }
     } catch (_) {}
+  }
+
+  void _applyOwnerToMetas(int mid, String face, int fans, String name) {
+    for (final meta in _metaCache.values) {
+      if (meta.ownerMid.value != mid) continue;
+      meta.applyOwnerCard(face: face, fans: fans, name: name);
+      _syncCurrentGlobals(meta);
+    }
   }
 
   Future<void> toggleFollow() async {
@@ -991,12 +1134,14 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       SmartDialog.showToast('请先登录');
       return;
     }
-    final mid = ownerMid.value;
+    final item = currentItem;
+    if (item == null) return;
+    final meta = _ensureMetaForItem(item);
+    final mid = meta.ownerMid.value;
     if (mid <= 0) return;
-    final bvid = currentItem?.bvid ?? '';
     following.value = true;
     try {
-      final isFollow = followed.value;
+      final isFollow = meta.followed.value;
       final res = await VideoHttp.relationMod(
         mid: mid,
         act: isFollow ? 2 : 1,
@@ -1004,8 +1149,8 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       );
       if (_disposed) return;
       if (res case Success()) {
-        followed.value = !isFollow;
-        if (bvid.isNotEmpty) _followCache[bvid] = !isFollow;
+        meta.followed.value = !isFollow;
+        _syncCurrentGlobals(meta);
         SmartDialog.showToast(isFollow ? '已取消关注' : '关注成功');
       } else if (res case Error(:final errMsg)) {
         SmartDialog.showToast(errMsg ?? '操作失败');
@@ -1022,19 +1167,21 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       SmartDialog.showToast('请先登录');
       return;
     }
-    final bvid = currentItem?.bvid;
-    if (bvid == null || bvid.isEmpty) return;
+    final item = currentItem;
+    final bvid = item?.bvid;
+    if (item == null || bvid == null || bvid.isEmpty) return;
+    final meta = _ensureMetaForItem(item);
     try {
-      final newVal = !disliked.value;
+      final newVal = !meta.disliked.value;
       final res = await VideoHttp.dislikeVideo(bvid: bvid, type: newVal);
       if (_disposed) return;
       if (res case Success()) {
-        disliked.value = newVal;
-        if (newVal && liked.value) {
-          liked.value = false;
-          _likeCache[bvid] = false;
-          if (likeCount.value > 0) likeCount.value -= 1;
+        meta.disliked.value = newVal;
+        if (newVal && meta.liked.value) {
+          meta.liked.value = false;
+          if (meta.likeCount.value > 0) meta.likeCount.value -= 1;
         }
+        _syncCurrentGlobals(meta);
         SmartDialog.showToast(newVal ? '点踩成功' : '取消点踩');
       } else if (res case Error(:final errMsg)) {
         SmartDialog.showToast(errMsg ?? '操作失败');
@@ -1051,6 +1198,36 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     };
     for (final i in targets) {
       unawaited(_prefetchItem(videos[i]));
+    }
+  }
+
+  /// 依次预取相邻视频的元数据与作者信息；先取下一条，保证切页前就绪。
+  Future<void> _prefetchMetaAround(int index) async {
+    final targets = <int>[
+      if (index + 1 < videos.length) index + 1,
+      if (index + 2 < videos.length) index + 2,
+      if (index - 1 >= 0) index - 1,
+    ];
+    for (final i in targets) {
+      if (_disposed) return;
+      await _prefetchMeta(videos[i]);
+    }
+  }
+
+  Future<void> _prefetchMeta(RcmdVideoItemAppModel item) async {
+    if (_disposed) return;
+    final bvid = item.bvid;
+    if (bvid == null || bvid.isEmpty) return;
+    final meta = _ensureMetaForItem(item);
+    final mid = meta.ownerMid.value;
+    await Future.wait([
+      _ensureIntro(bvid, item: item),
+      _ensureRelation(bvid),
+      if (mid > 0) _ensureOwnerInfo(mid),
+    ]);
+    final ownerId = meta.ownerMid.value;
+    if (ownerId > 0) {
+      await _ensureOwnerInfo(ownerId);
     }
   }
 
@@ -1097,22 +1274,24 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       SmartDialog.showToast('请先登录');
       return;
     }
-    final bvid = currentItem?.bvid;
-    if (bvid == null || bvid.isEmpty) {
+    final item = currentItem;
+    final bvid = item?.bvid;
+    if (item == null || bvid == null || bvid.isEmpty) {
       SmartDialog.showToast('无法获取视频信息');
       return;
     }
+    final meta = _ensureMetaForItem(item);
 
     liking.value = true;
     try {
-      final newVal = !liked.value;
+      final newVal = !meta.liked.value;
       final res = await VideoHttp.likeVideo(bvid: bvid, type: newVal);
       if (_disposed) return;
       if (res case Success(:final response)) {
-        liked.value = newVal;
-        _likeCache[bvid] = newVal;
-        likeCount.value += newVal ? 1 : -1;
-        if (likeCount.value < 0) likeCount.value = 0;
+        meta.liked.value = newVal;
+        meta.likeCount.value += newVal ? 1 : -1;
+        if (meta.likeCount.value < 0) meta.likeCount.value = 0;
+        _syncCurrentGlobals(meta);
         SmartDialog.showToast(
           newVal ? (response.isNotEmpty ? response : '点赞成功') : '取消赞',
         );
@@ -1132,13 +1311,15 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       SmartDialog.showToast('请先登录');
       return;
     }
-    if (coined.value) {
-      SmartDialog.showToast('已经投过币了');
+    final item = currentItem;
+    final bvid = item?.bvid;
+    if (item == null || bvid == null || bvid.isEmpty) {
+      SmartDialog.showToast('无法获取视频信息');
       return;
     }
-    final bvid = currentItem?.bvid;
-    if (bvid == null || bvid.isEmpty) {
-      SmartDialog.showToast('无法获取视频信息');
+    final meta = _ensureMetaForItem(item);
+    if (meta.coined.value) {
+      SmartDialog.showToast('已经投过币了');
       return;
     }
 
@@ -1151,14 +1332,13 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       );
       if (_disposed) return;
       if (res case Success()) {
-        coined.value = true;
-        _coinCache[bvid] = true;
-        coinCount.value += multiply;
-        if (alsoLike && !liked.value) {
-          liked.value = true;
-          _likeCache[bvid] = true;
-          likeCount.value += 1;
+        meta.coined.value = true;
+        meta.coinCount.value += multiply;
+        if (alsoLike && !meta.liked.value) {
+          meta.liked.value = true;
+          meta.likeCount.value += 1;
         }
+        _syncCurrentGlobals(meta);
         SmartDialog.showToast('投币成功');
       } else if (res case Error(:final errMsg)) {
         SmartDialog.showToast(errMsg ?? '投币失败');
@@ -1178,23 +1358,23 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     }
     final item = currentItem;
     final aid = item?.aid;
-    if (aid == null) {
+    if (item == null || aid == null) {
       SmartDialog.showToast('无法获取视频信息');
       return;
     }
-    final bvid = item?.bvid ?? '';
+    final meta = _ensureMetaForItem(item);
 
     faving.value = true;
     SmartDialog.showLoading(msg: '请求中');
     try {
-      final hasFav = faved.value;
+      final hasFav = meta.faved.value;
       if (hasFav) {
         final res = await FavHttp.unfavAll(rid: aid, type: 2);
         SmartDialog.dismiss();
         if (res case Success()) {
-          faved.value = false;
-          if (bvid.isNotEmpty) _favCache[bvid] = false;
-          if (favCount.value > 0) favCount.value -= 1;
+          meta.faved.value = false;
+          if (meta.favCount.value > 0) meta.favCount.value -= 1;
+          _syncCurrentGlobals(meta);
           SmartDialog.showToast('取消收藏成功');
         } else if (res case Error(:final errMsg)) {
           SmartDialog.showToast(errMsg ?? '取消收藏失败');
@@ -1212,9 +1392,9 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         );
         SmartDialog.dismiss();
         if (res case Success()) {
-          faved.value = true;
-          if (bvid.isNotEmpty) _favCache[bvid] = true;
-          favCount.value += 1;
+          meta.faved.value = true;
+          meta.favCount.value += 1;
+          _syncCurrentGlobals(meta);
           SmartDialog.showToast('收藏成功');
         } else if (res case Error(:final errMsg)) {
           SmartDialog.showToast(errMsg ?? '收藏失败');

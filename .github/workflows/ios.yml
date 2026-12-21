@@ -50,6 +50,7 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag }}
           name: ${{ github.event.inputs.tag }}
+          generate_release_notes: true
           files: |
             PiliFlow_ios_*.ipa
 

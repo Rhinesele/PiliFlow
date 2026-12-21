@@ -61,6 +61,8 @@ abstract final class Update {
           animationType: SmartAnimationType.centerFade_otherSlide,
           builder: (context) {
             final colorScheme = ColorScheme.of(context);
+            final rawBody = data['body'];
+            final releaseNotes = rawBody is String ? rawBody.trim() : '';
             Widget downloadBtn(String text, {String? ext}) => TextButton(
               onPressed: () => onDownload(data, ext: ext),
               child: Text(text),
@@ -78,7 +80,10 @@ abstract final class Update {
                         style: const TextStyle(fontSize: 20),
                       ),
                       const SizedBox(height: 8),
-                      Text('${data['body']}'),
+                      if (releaseNotes.isNotEmpty)
+                        Text(releaseNotes)
+                      else
+                        const Text('该版本暂无更新说明，可点击下方查看提交记录。'),
                       TextButton(
                         onPressed: () => PageUtils.launchURL(
                           '${Constants.sourceCodeUrl}/commits/main',

@@ -16,6 +16,7 @@ import 'package:PiliPlus/models/common/image_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_meta.dart';
 import 'package:PiliPlus/pages/video/reply/widgets/reply_item_grpc.dart';
 import 'package:PiliPlus/pages/video/reply_reply/view.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
@@ -38,6 +39,10 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// 评论区与 UP 主投稿面板共用同一高度，避免两套面板高度不一致。
 const double _commentPanelHeightFactor = 0.62;
+
+/// 底部常驻弹幕栏的高度与它和进度条之间的间距。
+const double _persistentDanmakuBarHeight = 40;
+const double _persistentDanmakuBarGap = 6;
 
 class VerticalFeedPage extends StatefulWidget {
   const VerticalFeedPage({super.key});
@@ -147,6 +152,84 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     } else {
       unawaited(controller.playIndex(selected));
     }
+  }
+
+  void _openVideoDetail() {
+    final item = controller.currentItem;
+    final bvid = item?.bvid;
+    final cid = item?.cid;
+    if (bvid == null || bvid.isEmpty || cid == null) {
+      SmartDialog.showToast('无法打开视频详情');
+      return;
+    }
+    final pool = controller.playerPool;
+    // 必须先停池，否则详情页单例再播 = 双声道
+    final wasPlaying = pool.isPlaying.value;
+    final progressMs = pool.activePosition.inMilliseconds;
+    unawaited(pool.pause());
+    unawaited(pool.setMuted(true));
+
+    // 详情页期间由详情页接管通知栏
+    controller.detachAudioService();
+    controller.skipNextRoutePause = true;
+    final nav = PageUtils.toVideoPage(
+      aid: item?.aid,
+      bvid: bvid,
+      cid: cid,
+      title: item?.title,
+      cover: item?.cover,
+      progress: progressMs,
+    );
+    if (nav != null) {
+      nav.then((_) async {
+        controller.skipNextRoutePause = false;
+        if (!mounted) return;
+        // 详情页回来后，把详情页的最新进度带回竖屏池。
+        final detailMs = controller.player.positionInMilliseconds;
+        // 回到竖屏：只恢复池，不要动详情页单例
+        await pool.setMuted(controller.muted.value);
+        if (detailMs > 0) {
+          await pool.seek(Duration(milliseconds: detailMs));
+        }
+        if (wasPlaying) {
+          await pool.play();
+        }
+        controller.attachAudioService();
+      });
+    } else {
+      controller.skipNextRoutePause = false;
+      controller.attachAudioService();
+    }
+  }
+
+  void _openSendDanmaku() {
+    final item = controller.currentItem;
+    final bvid = item?.bvid;
+    final cid = item?.cid;
+    if (bvid == null || bvid.isEmpty || cid == null) {
+      SmartDialog.showToast('无法发送弹幕');
+      return;
+    }
+    if (!controller.isLogin) {
+      SmartDialog.showToast('请先登录');
+      return;
+    }
+
+    Get.key.currentState?.push(
+      PublishRoute(
+        pageBuilder: (context, animation, secondaryAnimation) {
+          return SendDanmakuPanel(
+            cid: cid,
+            bvid: bvid,
+            progress: controller.playerPool.activePosition.inMilliseconds,
+            onSuccess: (danmakuModel) {
+              // 复用播放器弹幕控制器：自己发的弹幕会带边框高亮
+              controller.player.danmakuController?.addDanmaku(danmakuModel);
+            },
+          );
+        },
+      ),
+    );
   }
 
   // 离开竖屏页去子页面时是否正在播放；回来时只恢复原本就在播放的视频。
@@ -288,6 +371,8 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     super.build(context);
     return Obx(() {
       final panelOpen = controller.panelOpen.value;
+      final bottomInset = MediaQuery.paddingOf(context).bottom;
+      final progressBottom = bottomInset > 0 ? bottomInset + 10 : 20.0;
       final pageController = controller.videos.isEmpty
           ? null
           : _ensurePageController();
@@ -413,11 +498,111 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                         ),
                       ),
                     ),
+                    // 底部发弹幕栏放在 PageView 外层，切页时不卸载/重建。
+                    _buildPersistentDanmakuBar(progressBottom),
                   ],
                 ),
         ),
       );
     });
+  }
+
+  Widget _buildPersistentDanmakuBar(double progressBottom) {
+    return Positioned(
+      left: 12,
+      right: 12,
+      bottom: progressBottom,
+      child: Obx(() {
+        if (controller.immersive.value ||
+            controller.panelOpen.value ||
+            controller.upSheetOpen.value ||
+            _replyPanelOpen.value) {
+          return const SizedBox.shrink();
+        }
+        final danmakuOn = controller.player.enableShowDanmaku.value;
+        return SizedBox(
+          height: _persistentDanmakuBarHeight,
+          child: Row(
+            children: [
+              Expanded(
+                child: Material(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    onTap: _openSendDanmaku,
+                    borderRadius: BorderRadius.circular(20),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Text(
+                        '发个友善的弹幕见证当下',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Material(
+                color: Colors.white.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(20),
+                child: InkWell(
+                  onTap: () {
+                    final value = !danmakuOn;
+                    controller.player.enableShowDanmaku.value = value;
+                    GStorage.setting.put(
+                      SettingBoxKey.enableShowDanmaku,
+                      value,
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    child: Icon(
+                      danmakuOn ? CustomIcons.dm_on : CustomIcons.dm_off,
+                      color: Colors.white,
+                      size: 22,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: _openVideoDetail,
+                  borderRadius: BorderRadius.circular(8),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 8,
+                    ),
+                    child: Text(
+                      '详情页',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
+    );
   }
 
   Widget _loadingOrError() {
@@ -469,6 +654,8 @@ class _VideoPage extends StatefulWidget {
 
 class _VideoPageState extends State<_VideoPage>
     with SingleTickerProviderStateMixin {
+  late final FeedVideoMeta _meta;
+
   Worker? _panelWorker;
   Worker? _indexWorker;
   Worker? _bufferWorker;
@@ -510,6 +697,9 @@ class _VideoPageState extends State<_VideoPage>
   @override
   void initState() {
     super.initState();
+    _meta = controller.metaForBvid(
+      controller.videos[widget.index].bvid,
+    );
 
     _bufferPulse.addStatusListener((status) {
       if (status == AnimationStatus.completed) {
@@ -555,6 +745,7 @@ class _VideoPageState extends State<_VideoPage>
             _immersive = false;
             _seeking = false;
           });
+          controller.immersive.value = false;
           // 切视频时结束正在进行的拖动，并清除原播放器的预览状态。
           try {
             controller.player.isSeeking.value = false;
@@ -637,86 +828,6 @@ class _VideoPageState extends State<_VideoPage>
     }
     _setPanel(3);
   }
-
-
-  void _openVideoDetail() {
-    final item = controller.currentItem;
-    final bvid = item?.bvid;
-    final cid = item?.cid;
-    if (bvid == null || bvid.isEmpty || cid == null) {
-      SmartDialog.showToast('无法打开视频详情');
-      return;
-    }
-    final pool = controller.playerPool;
-    // 必须先停池，否则详情页单例再播 = 双声道
-    final wasPlaying = pool.isPlaying.value;
-    final progressMs = pool.activePosition.inMilliseconds;
-    unawaited(pool.pause());
-    unawaited(pool.setMuted(true));
-
-    // 详情页期间由详情页接管通知栏
-    controller.detachAudioService();
-    controller.skipNextRoutePause = true;
-    final nav = PageUtils.toVideoPage(
-      aid: item?.aid,
-      bvid: bvid,
-      cid: cid,
-      title: item?.title,
-      cover: item?.cover,
-      progress: progressMs,
-    );
-    if (nav != null) {
-      nav.then((_) async {
-        controller.skipNextRoutePause = false;
-        if (!mounted) return;
-        // 详情页回来后，把详情页的最新进度带回竖屏池。
-        final detailMs = controller.player.positionInMilliseconds;
-        // 回到竖屏：只恢复池，不要动详情页单例
-        await pool.setMuted(controller.muted.value);
-        if (detailMs > 0) {
-          await pool.seek(Duration(milliseconds: detailMs));
-        }
-        if (wasPlaying) {
-          await pool.play();
-        }
-        controller.attachAudioService();
-      });
-    } else {
-      controller.skipNextRoutePause = false;
-      controller.attachAudioService();
-    }
-  }
-
-  void _openSendDanmaku() {
-    final item = controller.currentItem;
-    final bvid = item?.bvid;
-    final cid = item?.cid;
-    if (bvid == null || bvid.isEmpty || cid == null) {
-      SmartDialog.showToast('无法发送弹幕');
-      return;
-    }
-    if (!controller.isLogin) {
-      SmartDialog.showToast('请先登录');
-      return;
-    }
-
-    Get.key.currentState?.push(
-      PublishRoute(
-        pageBuilder: (context, animation, secondaryAnimation) {
-          return SendDanmakuPanel(
-            cid: cid,
-            bvid: bvid,
-            progress: controller.playerPool.activePosition.inMilliseconds,
-            onSuccess: (danmakuModel) {
-              // 复用播放器弹幕控制器：自己发的弹幕会带边框高亮
-              controller.player.danmakuController?.addDanmaku(danmakuModel);
-            },
-          );
-        },
-      ),
-    );
-  }
-
 
   void _closePanel() {
     if (_panel != 0) {
@@ -1116,7 +1227,9 @@ class _VideoPageState extends State<_VideoPage>
       _closePanel();
       return;
     }
-    setState(() => _immersive = !_immersive);
+    final value = !_immersive;
+    setState(() => _immersive = value);
+    controller.immersive.value = value;
   }
 
   void _requestNativeSeekPreview(int seconds) {
@@ -1334,6 +1447,10 @@ class _VideoPageState extends State<_VideoPage>
 
         final progressBottom =
             bottomInset > 0 ? bottomInset + 10 : 20.0;
+        final progressSliderBottom = progressBottom +
+            (_immersive
+                ? 0
+                : _persistentDanmakuBarHeight + _persistentDanmakuBarGap);
 
         final danmakuTop = topInset + 48.0;
         final commentOpen = _panel == 3;
@@ -1575,9 +1692,10 @@ class _VideoPageState extends State<_VideoPage>
                         // 作者、头像、关注信息和标题紧贴进度条上方，避免过度上移。
                         bottom: progressBottom + (compact ? 54 : 62),
                         child: Obx(() {
-                          final face = controller.ownerFace.value;
-                          final name = controller.ownerName.value;
-                          final fans = controller.ownerFans.value;
+                          final face = _meta.ownerFace.value;
+                          final name = _meta.ownerName.value;
+                          final fans = _meta.ownerFans.value;
+                          final ownerMid = _meta.ownerMid.value;
 
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1587,9 +1705,10 @@ class _VideoPageState extends State<_VideoPage>
                                 children: [
                                   GestureDetector(
                                     onTap: () {
-                                      final mid = controller.ownerMid.value;
-                                      if (mid > 0) {
-                                        Get.toNamed('/member?mid=$mid');
+                                      if (ownerMid > 0) {
+                                        Get.toNamed(
+                                          '/member?mid=$ownerMid',
+                                        );
                                       }
                                     },
                                     child: ClipOval(
@@ -1616,9 +1735,10 @@ class _VideoPageState extends State<_VideoPage>
                                   Flexible(
                                     child: GestureDetector(
                                       onTap: () {
-                                        final mid = controller.ownerMid.value;
-                                        if (mid > 0) {
-                                          Get.toNamed('/member?mid=$mid');
+                                        if (ownerMid > 0) {
+                                          Get.toNamed(
+                                            '/member?mid=$ownerMid',
+                                          );
                                         }
                                       },
                                       child: Column(
@@ -1647,7 +1767,7 @@ class _VideoPageState extends State<_VideoPage>
                                               const SizedBox(width: 8),
                                               Obx(() {
                                                 final followed =
-                                                    controller.followed.value;
+                                                    _meta.followed.value;
                                                 final loading =
                                                     controller.following.value;
 
@@ -1741,14 +1861,14 @@ class _VideoPageState extends State<_VideoPage>
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               _FeedIconButton(
-                                icon: controller.liked.value
+                                icon: _meta.liked.value
                                     ? FontAwesomeIcons.solidThumbsUp
                                     : FontAwesomeIcons.thumbsUp,
-                                active: controller.liked.value,
+                                active: _meta.liked.value,
                                 loading: controller.liking.value,
                                 activeColor: primary,
                                 label: controller.formatCount(
-                                  controller.likeCount.value,
+                                  _meta.likeCount.value,
                                 ),
                                 onTap: controller.toggleLike,
                               ),
@@ -1757,32 +1877,32 @@ class _VideoPageState extends State<_VideoPage>
                                 icon: Icons.mode_comment_outlined,
                                 activeColor: primary,
                                 label: controller.formatCount(
-                                  controller.replyCount.value,
+                                  _meta.replyCount.value,
                                 ),
                                 onTap: _showComments,
                               ),
                               SizedBox(height: compact ? 10 : 17),
                               _FeedIconButton(
                                 icon: FontAwesomeIcons.b,
-                                active: controller.coined.value,
+                                active: _meta.coined.value,
                                 loading: controller.coining.value,
                                 activeColor: primary,
                                 label: controller.formatCount(
-                                  controller.coinCount.value,
+                                  _meta.coinCount.value,
                                 ),
                                 onTap: _showCoinSheet,
                               ),
                               SizedBox(height: compact ? 10 : 17),
                               _FeedIconButton(
-                                icon: controller.faved.value
+                                icon: _meta.faved.value
                                     ? FontAwesomeIcons.solidStar
                                     : FontAwesomeIcons.star,
-                                active: controller.faved.value,
+                                active: _meta.faved.value,
                                 loading: controller.faving.value,
                                 activeColor: primary,
                                 iconOffset: const Offset(-3, 0),
                                 label: controller.formatCount(
-                                  controller.favCount.value,
+                                  _meta.favCount.value,
                                 ),
                                 onTap: controller.toggleFav,
                               ),
@@ -1791,7 +1911,7 @@ class _VideoPageState extends State<_VideoPage>
                                 icon: FontAwesomeIcons.shareFromSquare,
                                 activeColor: primary,
                                 label: controller.formatCount(
-                                  controller.shareCount.value,
+                                  _meta.shareCount.value,
                                 ),
                                 onTap: _shareVideo,
                               ),
@@ -1926,7 +2046,7 @@ class _VideoPageState extends State<_VideoPage>
                         key: const ValueKey('vertical-feed-progress'),
                         left: 12,
                         right: 12,
-                        bottom: progressBottom,
+                        bottom: progressSliderBottom,
                         child: Obx(() {
                           final player = controller.player;
                           final pool = controller.playerPool;
@@ -1936,8 +2056,6 @@ class _VideoPageState extends State<_VideoPage>
                               ? pool.positionSec.value
                               : player.progress;
                           final buffered = player.buffered.value;
-                          final danmakuOn =
-                              player.enableShowDanmaku.value;
 
                           if (controller.currentIndex.value != widget.index ||
                               !controller.ready.value ||
@@ -2024,100 +2142,7 @@ class _VideoPageState extends State<_VideoPage>
                                 )
                               : sliderCore;
 
-                          return Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              slider,
-                              const SizedBox(height: 6),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Material(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.18,
-                                      ),
-                                      borderRadius: BorderRadius.circular(20),
-                                      child: InkWell(
-                                        onTap: _openSendDanmaku,
-                                        borderRadius:
-                                            BorderRadius.circular(20),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 10,
-                                          ),
-                                          child: Text(
-                                            '发个友善的弹幕见证当下',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: Colors.white.withValues(
-                                                alpha: 0.75,
-                                              ),
-                                              fontSize: 13,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Material(
-                                    color: Colors.white.withValues(
-                                      alpha: 0.18,
-                                    ),
-                                    borderRadius: BorderRadius.circular(20),
-                                    child: InkWell(
-                                      onTap: () {
-                                        final value = !danmakuOn;
-                                        player.enableShowDanmaku.value = value;
-                                        GStorage.setting.put(
-                                          SettingBoxKey.enableShowDanmaku,
-                                          value,
-                                        );
-                                      },
-                                      borderRadius: BorderRadius.circular(20),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 8,
-                                        ),
-                                        child: Icon(
-                                          danmakuOn
-                                              ? CustomIcons.dm_on
-                                              : CustomIcons.dm_off,
-                                          color: Colors.white,
-                                          size: 22,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Material(
-                                    color: Colors.transparent,
-                                    child: InkWell(
-                                      onTap: _openVideoDetail,
-                                      borderRadius: BorderRadius.circular(8),
-                                      child: const Padding(
-                                        padding: EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 8,
-                                        ),
-                                        child: Text(
-                                          '详情页',
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          );
+                          return slider;
                         }),
                       ),
                     ],
