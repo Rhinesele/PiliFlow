@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
-import 'package:PiliPlus/common/widgets/custom_icon.dart';
+import 'package:PiliPlus/common/widgets/icon/custom_icons.dart';
 import 'package:PiliPlus/common/widgets/flutter/refresh_indicator.dart';
 import 'package:PiliPlus/common/widgets/scaffold/mini_scaffold.dart';
 import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
@@ -1648,19 +1648,30 @@ class _VideoPageState extends State<_VideoPage>
                           top: danmakuTop,
                           bottom: liftedHeight,
                           child: IgnorePointer(
-                            child: PlDanmaku(
-                              cid: cid,
-                              playerController: controller.player,
-                              isPipMode: false,
-                              isFullScreen: false,
-                              isFileSource: false,
-                              size: Size(width, danmakuHeight),
-                              positionStream: controller.playerPool.positionStream,
-                              playingStream: controller.playerPool.playingStream,
-                              currentPosition: () =>
-                                  controller.playerPool.activePosition,
-                              currentPlaying: () =>
-                                  controller.playerPool.isPlaying.value,
+                            child: Obx(
+                              () => AnimatedOpacity(
+                                opacity: controller.player
+                                            .enableShowDanmaku
+                                            .value
+                                        ? controller.player.danmakuOpacity.value
+                                        : 0,
+                                duration: const Duration(milliseconds: 100),
+                                child: PlDanmaku(
+                                  cid: cid,
+                                  playerController: controller.player,
+                                  isPipMode: false,
+                                  isFullScreen: false,
+                                  isFileSource: false,
+                                  positionStream:
+                                      controller.playerPool.positionStream,
+                                  playingStream:
+                                      controller.playerPool.playingStream,
+                                  currentPosition: () =>
+                                      controller.playerPool.activePosition,
+                                  currentPlaying: () =>
+                                      controller.playerPool.isPlaying.value,
+                                ),
+                              ),
                             ),
                           ),
                         );
@@ -2012,8 +2023,7 @@ class _VideoPageState extends State<_VideoPage>
                               children: [
                                 buildSeekPreviewWidget(
                                   controller.player,
-                                  width,
-                                  height,
+                                  () => Size(width, height),
                                   () => mounted,
                                 ),
                                 Positioned(
@@ -2337,7 +2347,7 @@ class _CommentSheetState extends State<_CommentSheet> {
   bool _initialLoading = false;
   String? _error;
 
-  Int64? _cursorNext;
+  String? _nextOffset;
   bool _ended = false;
 
   // 每次请求都有独立编号，旧请求不能覆盖新视频或新排序的数据。
@@ -2368,7 +2378,7 @@ class _CommentSheetState extends State<_CommentSheet> {
       _activeAid = widget.aid;
 
       _replies.clear();
-      _cursorNext = null;
+      _nextOffset = null;
       _ended = false;
       _error = null;
       _loading = false;
@@ -2413,7 +2423,7 @@ class _CommentSheetState extends State<_CommentSheet> {
 
     final generation = ++_requestGeneration;
     final requestMode = _mode;
-    final requestCursor = refresh ? null : _cursorNext;
+    final requestOffset = refresh ? null : _nextOffset;
 
     if (refresh) {
       _refreshing = true;
@@ -2432,8 +2442,7 @@ class _CommentSheetState extends State<_CommentSheet> {
         oid: aid,
         type: 1,
         mode: requestMode,
-        offset: null,
-        cursorNext: requestCursor,
+        offset: requestOffset,
       );
 
       if (!mounted ||
@@ -2473,8 +2482,11 @@ class _CommentSheetState extends State<_CommentSheet> {
             }
           }
 
-          _cursorNext = response.cursor.next;
-          _ended = response.cursor.isEnd;
+          final nextOffset = response.paginationReply.nextOffset;
+          _ended = response.cursor.isEnd ||
+              nextOffset.isEmpty ||
+              nextOffset == requestOffset;
+          _nextOffset = nextOffset;
           _error = null;
         });
       } else if (res case Error(:final errMsg)) {
@@ -2773,7 +2785,7 @@ class _CommentSheetState extends State<_CommentSheet> {
                                               onDelete: (item, subIndex) {
                                                 removeReply(item, subIndex);
                                               },
-                                              needDivider: true,
+                                              needsDivider: true,
                                             );
                                           },
                                           itemCount: _replies.length +

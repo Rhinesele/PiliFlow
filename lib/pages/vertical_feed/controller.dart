@@ -154,6 +154,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   Future<void>? Function(Duration position)? _savedOnSeek;
   void Function()? _savedOnSkipToNext;
   void Function()? _savedOnSkipToPrevious;
+  bool Function()? _savedIsPlaying;
 
   bool get isLogin => Accounts.main.isLogin;
 
@@ -1636,6 +1637,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         _savedOnSeek = handler.onSeek;
         _savedOnSkipToNext = handler.onSkipToNext;
         _savedOnSkipToPrevious = handler.onSkipToPrevious;
+        _savedIsPlaying = handler.isPlaying;
       }
       _audioServiceAttached = true;
     }
@@ -1655,6 +1657,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     };
     handler.onSkipToNext = _skipToNext;
     handler.onSkipToPrevious = _skipToPrevious;
+    handler.isPlaying = () => playerPool.isPlaying.value;
     final audioSession = audioSessionHandler;
     if (audioSession != null) {
       audioSession.verticalPlaying = () => playerPool.isPlaying.value;
@@ -1680,6 +1683,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       handler.onSeek = _savedOnSeek;
       handler.onSkipToNext = _savedOnSkipToNext;
       handler.onSkipToPrevious = _savedOnSkipToPrevious;
+      handler.isPlaying = _savedIsPlaying;
       _audioServiceAttached = false;
     }
     handler.verticalOwner = null;

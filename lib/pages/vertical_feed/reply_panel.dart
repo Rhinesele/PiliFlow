@@ -2,7 +2,7 @@ import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
     show MainListReply, ReplyInfo;
 import 'package:PiliPlus/grpc/reply.dart';
 import 'package:PiliPlus/http/loading_state.dart';
-import 'package:PiliPlus/pages/common/reply_controller.dart';
+import 'package:PiliPlus/pages/common/reply/reply_controller.dart';
 import 'package:PiliPlus/pages/video/reply/widgets/reply_item_grpc.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/common/widgets/flutter/refresh_indicator.dart';
@@ -19,7 +19,11 @@ class _VerticalFeedReplyController extends ReplyController<MainListReply> {
   });
 
   final int aid;
+  @override
   final int replyType;
+
+  @override
+  int get oid => aid;
 
   @override
   dynamic get sourceId => IdUtils.av2bv(aid);
@@ -32,11 +36,11 @@ class _VerticalFeedReplyController extends ReplyController<MainListReply> {
   @override
   Future<LoadingState<MainListReply>> customGetData() {
     return ReplyGrpc.mainList(
-      oid: aid,
+      oid: oid,
+      rpid: rootRpId,
       type: replyType,
       mode: mode,
-      cursorNext: cursorNext,
-      offset: paginationReply?.nextOffset,
+      offset: nextOffset,
     );
   }
 }
@@ -202,7 +206,7 @@ class _VerticalFeedReplyPanelState extends State<VerticalFeedReplyPanel> {
                 1,
               );
             },
-            needDivider: true,
+            needsDivider: true,
           );
         },
       ),

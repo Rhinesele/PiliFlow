@@ -1,10 +1,10 @@
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
-import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+import 'package:PiliPlus/services/service_locator.dart';
 import 'package:audio_session/audio_session.dart';
 
 class AudioSessionHandler {
-  late AudioSession session;
-  bool _playInterrupted = false;
+  late AudioSession _session;
+  bool _shouldResume = false;
   bool _verticalInterrupted = false;
 
   /// 竖屏播放器池的音频焦点回调（竖屏成为当前页时注册）
@@ -22,7 +22,7 @@ class AudioSessionHandler {
   }
 
   Future<bool> setActive(bool active) {
-    return session.setActive(active);
+    return _session.setActive(active);
   }
 
   AudioSessionHandler() {
@@ -30,88 +30,74 @@ class AudioSessionHandler {
   }
 
   Future<void> initSession() async {
-    session = await AudioSession.instance;
-    session.configure(const AudioSessionConfiguration.music());
+    _session = await AudioSession.instance;
+    _session.configure(const AudioSessionConfiguration.music());
 
-    session.interruptionEventStream.listen((event) {
-      final playerStatus = PlPlayerController.getPlayerStatusIfExists();
-      // final player = PlPlayerController.getInstance();
-      if (event.begin) {
-        if (verticalPlaying?.call() ?? false) {
-          switch (event.type) {
-            case AudioInterruptionType.duck:
-              break;
-            case AudioInterruptionType.pause:
-              pauseVertical?.call();
-              _verticalInterrupted = true;
-              break;
-            case AudioInterruptionType.unknown:
-              pauseVertical?.call();
-              _verticalInterrupted = true;
-              break;
-          }
-          return;
-        }
-        if (playerStatus != PlayerStatus.playing) return;
-        // if (!player.playerStatus.playing) return;
-        switch (event.type) {
-          case AudioInterruptionType.duck:
-            PlPlayerController.setVolumeIfExists(
-              (PlPlayerController.getVolumeIfExists() ?? 0) * 0.5,
-              showIndicator: false,
-            );
-            // player.setVolume(player.volume.value * 0.5);
-            break;
-          case AudioInterruptionType.pause:
-            PlPlayerController.pauseIfExists(isInterrupt: true);
-            // player.pause(isInterrupt: true);
-            _playInterrupted = true;
-            break;
-          case AudioInterruptionType.unknown:
-            PlPlayerController.pauseIfExists(isInterrupt: true);
-            // player.pause(isInterrupt: true);
-            _playInterrupted = true;
-            break;
-        }
-      } else {
-        if (_verticalInterrupted) {
-          _verticalInterrupted = false;
-          final play = playVertical;
-          if (play != null) {
-            play();
-            return;
-          }
-        }
-        if (event.type == AudioInterruptionType.duck &&
-            (verticalPlaying?.call() ?? false)) {
-          return;
-        }
-        switch (event.type) {
-          case AudioInterruptionType.duck:
-            PlPlayerController.setVolumeIfExists(
-              (PlPlayerController.getVolumeIfExists() ?? 0) * 2,
-              showIndicator: false,
-            );
-            // player.setVolume(player.volume.value * 2);
-            break;
-          case AudioInterruptionType.pause:
-            if (_playInterrupted) PlPlayerController.playIfExists();
-            //player.play();
-            break;
-          case AudioInterruptionType.unknown:
-            break;
-        }
-        _playInterrupted = false;
-      }
-    });
+    _session.interruptionEventStream.listen(_onInterrupted);
 
     // 耳机拔出暂停
-    session.becomingNoisyEventStream.listen((_) {
-      PlPlayerController.pauseIfExists();
-      // final player = PlPlayerController.getInstance();
-      // if (player.playerStatus.playing) {
-      //   player.pause();
-      // }
+    _session.becomingNoisyEventStream.listen((_) {
+      videoPlayerServiceHandler?.onPause?.call() ??
+          PlPlayerController.pauseIfExists();
     });
+  }
+
+  void _onInterrupted(AudioInterruptionEvent event) {
+    if (event.begin) {
+      if (verticalPlaying?.call() ?? false) {
+        switch (event.type) {
+          case .duck:
+            break;
+          case .pause:
+          case .unknown:
+            pauseVertical?.call();
+            _verticalInterrupted = true;
+        }
+        return;
+      }
+      final player = PlPlayerController.instance;
+      switch (event.type) {
+        case .duck:
+          if (player != null && player.playerStatus.isPlaying) {
+            player.setVolume(player.volume.value * 0.5, showIndicator: false);
+          }
+        case .pause:
+        case .unknown:
+          final isAudioPlaying = videoPlayerServiceHandler?.isPlaying;
+          if (isAudioPlaying != null) {
+            if (isAudioPlaying()) {
+              _shouldResume = true;
+              videoPlayerServiceHandler?.onPause?.call();
+            }
+          } else if (player != null && player.playerStatus.isPlaying) {
+            _shouldResume = true;
+            player.pause(isInterrupt: true);
+          }
+      }
+    } else {
+      if (_verticalInterrupted) {
+        _verticalInterrupted = false;
+        final play = playVertical;
+        if (play != null) {
+          play();
+          return;
+        }
+      }
+      if (event.type == .duck && (verticalPlaying?.call() ?? false)) {
+        return;
+      }
+      switch (event.type) {
+        case .duck:
+          final player = PlPlayerController.instance;
+          player?.setVolume(player.volume.value * 2, showIndicator: false);
+        case .pause:
+          if (_shouldResume) {
+            _shouldResume = false;
+            videoPlayerServiceHandler?.onPlay?.call() ??
+                PlPlayerController.instance?.play();
+          }
+        case .unknown:
+      }
+    }
   }
 }

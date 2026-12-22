@@ -7,6 +7,7 @@ import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
+import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
@@ -38,7 +39,7 @@ class VerticalFeedController extends GetxController {
   }
 
   void _onPlayerStatus(PlayerStatus status) {
-    if (status == .completed && !_disposed) {
+    if (status == PlayerStatus.completed && !_disposed) {
       final next = currentIndex.value + 1;
       if (next < videos.length) {
         // view 的 PageView 会在这里被切换；如果当前页已经是最后一条，
@@ -74,8 +75,8 @@ class VerticalFeedController extends GetxController {
             unawaited(playIndex(0));
           }
         }
-      } else if (res case Error(:final message)) {
-        error.value = message;
+      } else if (res case Error(:final errMsg)) {
+        error.value = errMsg;
       }
     } catch (e) {
       if (!_disposed) error.value = e.toString();
@@ -146,8 +147,8 @@ class VerticalFeedController extends GetxController {
           await player.setVolume(0, showIndicator: false);
         }
         await player.play();
-      } else if (res case Error(:final message)) {
-        error.value = message;
+      } else if (res case Error(:final errMsg)) {
+        error.value = errMsg;
       }
     } catch (e) {
       if (!_disposed && token == _loadToken) error.value = e.toString();
