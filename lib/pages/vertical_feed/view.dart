@@ -655,6 +655,7 @@ class _VideoPage extends StatefulWidget {
 class _VideoPageState extends State<_VideoPage>
     with SingleTickerProviderStateMixin {
   late final FeedVideoMeta _meta;
+  late final int? _cid;
 
   Worker? _panelWorker;
   Worker? _indexWorker;
@@ -697,9 +698,9 @@ class _VideoPageState extends State<_VideoPage>
   @override
   void initState() {
     super.initState();
-    _meta = controller.metaForBvid(
-      controller.videos[widget.index].bvid,
-    );
+    final item = controller.videos[widget.index];
+    _meta = controller.metaForBvid(item.bvid);
+    _cid = item.cid;
 
     _bufferPulse.addStatusListener((status) {
       if (status == AnimationStatus.completed) {
@@ -1538,9 +1539,9 @@ class _VideoPageState extends State<_VideoPage>
                       Obx(() {
                         // B站式：本页用自己 bvid 的 VideoController 常驻挂载
                         // 不要求 currentIndex==index 才构建，相邻页也可提前挂纹理
-                        final _ = controller.playerPool.generation.value;
-                        final item = controller.videos[widget.index];
-                        final bvid = item.bvid;
+                        final bvid = _meta.bvid;
+                        final _ =
+                            controller.playerPool.revisionFor(bvid).value;
                         final videoController =
                             controller.playerPool.controllerFor(bvid);
 
@@ -1628,7 +1629,7 @@ class _VideoPageState extends State<_VideoPage>
                           return const SizedBox.shrink();
                         }
 
-                        final cid = controller.videos[widget.index].cid;
+                        final cid = _cid;
 
                         if (cid == null || cid <= 0) {
                           return const SizedBox.shrink();
@@ -1692,10 +1693,11 @@ class _VideoPageState extends State<_VideoPage>
                         // 作者、头像、关注信息和标题紧贴进度条上方，避免过度上移。
                         bottom: progressBottom + (compact ? 54 : 62),
                         child: Obx(() {
-                          final face = _meta.ownerFace.value;
-                          final name = _meta.ownerName.value;
-                          final fans = _meta.ownerFans.value;
-                          final ownerMid = _meta.ownerMid.value;
+                          final _ = _meta.ownerVersion.value;
+                          final face = _meta.ownerFace;
+                          final name = _meta.ownerName;
+                          final fans = _meta.ownerFans;
+                          final ownerMid = _meta.ownerMid;
 
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1766,8 +1768,9 @@ class _VideoPageState extends State<_VideoPage>
                                               ),
                                               const SizedBox(width: 8),
                                               Obx(() {
-                                                final followed =
-                                                    _meta.followed.value;
+                                                final _ =
+                                                    _meta.followVersion.value;
+                                                final followed = _meta.followed;
                                                 final loading =
                                                     controller.following.value;
 
@@ -1857,18 +1860,19 @@ class _VideoPageState extends State<_VideoPage>
                             ? 66
                             : (compact ? 128 : 148),
                         child: Obx(() {
+                          final _ = _meta.statsVersion.value;
                           return Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               _FeedIconButton(
-                                icon: _meta.liked.value
+                                icon: _meta.liked
                                     ? FontAwesomeIcons.solidThumbsUp
                                     : FontAwesomeIcons.thumbsUp,
-                                active: _meta.liked.value,
+                                active: _meta.liked,
                                 loading: controller.liking.value,
                                 activeColor: primary,
                                 label: controller.formatCount(
-                                  _meta.likeCount.value,
+                                  _meta.likeCount,
                                 ),
                                 onTap: controller.toggleLike,
                               ),
@@ -1877,32 +1881,32 @@ class _VideoPageState extends State<_VideoPage>
                                 icon: Icons.mode_comment_outlined,
                                 activeColor: primary,
                                 label: controller.formatCount(
-                                  _meta.replyCount.value,
+                                  _meta.replyCount,
                                 ),
                                 onTap: _showComments,
                               ),
                               SizedBox(height: compact ? 10 : 17),
                               _FeedIconButton(
                                 icon: FontAwesomeIcons.b,
-                                active: _meta.coined.value,
+                                active: _meta.coined,
                                 loading: controller.coining.value,
                                 activeColor: primary,
                                 label: controller.formatCount(
-                                  _meta.coinCount.value,
+                                  _meta.coinCount,
                                 ),
                                 onTap: _showCoinSheet,
                               ),
                               SizedBox(height: compact ? 10 : 17),
                               _FeedIconButton(
-                                icon: _meta.faved.value
+                                icon: _meta.faved
                                     ? FontAwesomeIcons.solidStar
                                     : FontAwesomeIcons.star,
-                                active: _meta.faved.value,
+                                active: _meta.faved,
                                 loading: controller.faving.value,
                                 activeColor: primary,
                                 iconOffset: const Offset(-3, 0),
                                 label: controller.formatCount(
-                                  _meta.favCount.value,
+                                  _meta.favCount,
                                 ),
                                 onTap: controller.toggleFav,
                               ),
@@ -1911,7 +1915,7 @@ class _VideoPageState extends State<_VideoPage>
                                 icon: FontAwesomeIcons.shareFromSquare,
                                 activeColor: primary,
                                 label: controller.formatCount(
-                                  _meta.shareCount.value,
+                                  _meta.shareCount,
                                 ),
                                 onTap: _shareVideo,
                               ),
@@ -1921,7 +1925,7 @@ class _VideoPageState extends State<_VideoPage>
                       ),
                       Obx(() {
                         final pool = controller.playerPool;
-                        final bvid = controller.videos[widget.index].bvid;
+                        final bvid = _meta.bvid;
                         final paused = controller.currentIndex.value == widget.index &&
                             controller.ready.value &&
                             pool.activeBvid.value == bvid &&

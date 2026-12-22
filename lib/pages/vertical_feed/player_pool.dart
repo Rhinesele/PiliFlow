@@ -75,6 +75,18 @@ class VerticalFeedPlayerPool {
 
   final activeBvid = RxnString();
   final generation = 0.obs;
+  final Map<String, RxInt> _revisions = {};
+
+  /// 某个 bvid 绑定的 VideoController 发生变化时通知对应页面重建，
+  /// 避免任意槽位变动都让所有已构建页面一起刷新 Video 层。
+  RxInt revisionFor(String? bvid) =>
+      _revisions.putIfAbsent(bvid ?? '', () => 0.obs);
+
+  void _touchBvid(String? bvid) {
+    if (bvid == null || bvid.isEmpty) return;
+    revisionFor(bvid).value++;
+  }
+
   final isBuffering = false.obs;
   final positionSec = 0.obs;
   final durationSec = 0.obs;
@@ -243,6 +255,7 @@ class VerticalFeedPlayerPool {
   Map<String, String> _bufferExtras() => Pref.initBuffer();
 
   Future<void> _resetSlot(FeedPlayerSlot slot) async {
+    final oldBvid = slot.bvid;
     slot.opId++;
     if (_prestartBvid == slot.bvid) {
       _prestartBvid = null;
@@ -261,6 +274,7 @@ class VerticalFeedPlayerPool {
         await slot.player.stop();
       } catch (_) {}
       slot.clearBinding();
+      _touchBvid(oldBvid);
     } finally {
       if (slot.state == FeedSlotState.opening) {
         slot.state = FeedSlotState.idle;
@@ -286,11 +300,19 @@ class VerticalFeedPlayerPool {
       if (s.bvid != bvid) continue;
       if (s.state == FeedSlotState.opening) return;
       if (s.isReady && s.videoUrl == videoUrl) {
-        if (width != null) s.width = width;
-        if (height != null) s.height = height;
+        var changed = false;
+        if (width != null && s.width != width) {
+          s.width = width;
+          changed = true;
+        }
+        if (height != null && s.height != height) {
+          s.height = height;
+          changed = true;
+        }
         if (durationMs != null && durationMs > 0 && s.durationMs == null) {
           s.durationMs = durationMs;
         }
+        if (changed) _touchBvid(bvid);
         return;
       }
       slot = s;
@@ -348,6 +370,7 @@ class VerticalFeedPlayerPool {
       if (_disposed || slot.opId != op) return;
       slot.state = FeedSlotState.ready;
       _seedDuration(slot, op);
+      _touchBvid(bvid);
       generation.value++;
     } catch (e, st) {
       if (slot.opId == op) {
