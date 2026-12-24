@@ -498,7 +498,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                         ),
                       ),
                     ),
-                    _buildVideoLoadingOverlay(),
+                    _buildVideoErrorOverlay(),
                     // 底部发弹幕栏放在 PageView 外层，切页时不卸载/重建。
                     _buildPersistentDanmakuBar(progressBottom),
                   ],
@@ -508,7 +508,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     });
   }
 
-  Widget _buildVideoLoadingOverlay() {
+  Widget _buildVideoErrorOverlay() {
     return Positioned.fill(
       child: Obx(() {
         if (controller.videos.isEmpty ||
@@ -518,57 +518,43 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
           return const SizedBox.shrink();
         }
         final error = controller.videoError.value;
-        if (error == null && controller.ready.value) {
+        if (error == null) {
           return const SizedBox.shrink();
         }
-        if (error != null) {
-          return Center(
-            child: Material(
-              color: Colors.black.withValues(alpha: 0.82),
-              borderRadius: BorderRadius.circular(14),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.error_outline,
-                      color: Colors.white,
-                      size: 34,
-                    ),
-                    const SizedBox(height: 10),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 260),
-                      child: Text(
-                        error,
-                        textAlign: TextAlign.center,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                        ),
+        return Center(
+          child: Material(
+            color: Colors.black.withValues(alpha: 0.82),
+            borderRadius: BorderRadius.circular(14),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.error_outline,
+                    color: Colors.white,
+                    size: 34,
+                  ),
+                  const SizedBox(height: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 260),
+                    child: Text(
+                      error,
+                      textAlign: TextAlign.center,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    FilledButton(
-                      onPressed: controller.retryCurrentVideo,
-                      child: const Text('重试'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-        return const IgnorePointer(
-          child: Center(
-            child: SizedBox(
-              width: 34,
-              height: 34,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.5,
-                color: Colors.white,
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton(
+                    onPressed: controller.retryCurrentVideo,
+                    child: const Text('重试'),
+                  ),
+                ],
               ),
             ),
           ),
@@ -722,27 +708,18 @@ class _VideoPage extends StatefulWidget {
   State<_VideoPage> createState() => _VideoPageState();
 }
 
-class _VideoPageState extends State<_VideoPage>
-    with SingleTickerProviderStateMixin {
+class _VideoPageState extends State<_VideoPage> {
   late final FeedVideoMeta _meta;
   late final int? _cid;
 
   Worker? _panelWorker;
   Worker? _indexWorker;
-  Worker? _bufferWorker;
   Worker? _settingsWorker;
   Worker? _upSheetWorker;
 
   double? _previousSpeed;
   double _boostSpeed = 3.0;
   bool _speedBoostActive = false;
-  bool _showBuffering = false;
-  Timer? _bufferTimer;
-
-  late final AnimationController _bufferPulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 700),
-  );
 
   bool _immersive = false;
   double _lastTapGlobalY = -1;
@@ -771,21 +748,6 @@ class _VideoPageState extends State<_VideoPage>
     final item = controller.videos[widget.index];
     _meta = controller.metaForBvid(item.bvid);
     _cid = item.cid;
-
-    _bufferPulse.addStatusListener((status) {
-      if (status == AnimationStatus.completed) {
-        _bufferPulse.reverse();
-      } else if (status == AnimationStatus.dismissed) {
-        if (_showBuffering) _bufferPulse.forward();
-      }
-    });
-
-    _bufferWorker = ever(controller.playerPool.isBuffering, (buffering) {
-      if (!mounted) return;
-      final show = buffering == true && controller.ready.value;
-      if (show == _showBuffering) return;
-      setState(() => _showBuffering = show);
-    });
 
     _panelWorker = ever(controller.panelOpen, (open) {
       if (!open) {
@@ -1349,7 +1311,6 @@ class _VideoPageState extends State<_VideoPage>
     // 仅用于竖屏本地 seeking 状态，不污染详情页单例
     player.isSeeking.value = true;
     controller.feedSeekPreviewSec.value = seconds;
-    _bufferTimer?.cancel();
     if (mounted) {
       setState(() => _seeking = true);
     }
@@ -1373,12 +1334,6 @@ class _VideoPageState extends State<_VideoPage>
     // 真正 seek 走播放器池
     unawaited(controller.seekTo(target));
 
-    _bufferTimer?.cancel();
-    _bufferTimer = Timer(const Duration(milliseconds: 350), () {
-      if (mounted && !controller.playerPool.isBuffering.value) {
-        setState(() => _showBuffering = false);
-      }
-    });
     if (mounted && _seeking) {
       setState(() => _seeking = false);
     }
@@ -1392,7 +1347,6 @@ class _VideoPageState extends State<_VideoPage>
   }
 
   void _onProgressDragStart(ThumbDragDetails details) {
-    _bufferTimer?.cancel();
     if (mounted) {
       setState(() => _seeking = true);
     }
@@ -1425,11 +1379,8 @@ class _VideoPageState extends State<_VideoPage>
   void dispose() {
     _panelWorker?.dispose();
     _indexWorker?.dispose();
-    _bufferWorker?.dispose();
     _settingsWorker?.dispose();
     _upSheetWorker?.dispose();
-    _bufferTimer?.cancel();
-    _bufferPulse.dispose();
 
     if (_speedBoostActive) {
       controller.player.setPlaybackSpeed(_previousSpeed ?? 1.0);
@@ -2134,18 +2085,29 @@ class _VideoPageState extends State<_VideoPage>
                         child: Obx(() {
                           final player = controller.player;
                           final pool = controller.playerPool;
+                          if (controller.currentIndex.value != widget.index) {
+                            return const SizedBox(height: 48);
+                          }
                           // 优先用池的进度（方案B真实播放源）
                           final duration = controller.currentDurationSec();
+                          final error = controller.videoError.value;
+                          final loading = error == null &&
+                              (!controller.ready.value ||
+                                  pool.isBuffering.value ||
+                                  duration <= 0);
+                          if (loading) {
+                            return const SizedBox(
+                              height: 48,
+                              child: _FeedProgressLoadingBar(),
+                            );
+                          }
+                          if (error != null || duration <= 0) {
+                            return const SizedBox(height: 48);
+                          }
                           final progress = pool.activeBvid.value != null
                               ? pool.positionSec.value
                               : player.progress;
                           final buffered = player.buffered.value;
-
-                          if (controller.currentIndex.value != widget.index ||
-                              !controller.ready.value ||
-                              duration <= 0) {
-                            return const SizedBox(height: 48);
-                          }
 
                           final immersiveProgressBar = SizedBox(
                             // 沉浸模式使用 PiliPlus 原生 ProgressBar。
@@ -2180,7 +2142,7 @@ class _VideoPageState extends State<_VideoPage>
                             return immersiveProgressBar;
                           }
 
-                          final sliderCore = SliderTheme(
+                          return SliderTheme(
                             data: SliderTheme.of(context).copyWith(
                               trackHeight: 2,
                               thumbShape: const RoundSliderThumbShape(
@@ -2210,23 +2172,6 @@ class _VideoPageState extends State<_VideoPage>
                               onChangeEnd: _onSeekEnd,
                             ),
                           );
-
-                          // 缓冲时进度条明暗闪烁
-                          final slider = _showBuffering
-                              ? AnimatedBuilder(
-                                  animation: _bufferPulse,
-                                  builder: (context, child) {
-                                    final t = _bufferPulse.value;
-                                    return Opacity(
-                                      opacity: 0.35 + 0.65 * t,
-                                      child: child,
-                                    );
-                                  },
-                                  child: sliderCore,
-                                )
-                              : sliderCore;
-
-                          return slider;
                         }),
                       ),
                     ],
@@ -3325,6 +3270,74 @@ class _UpBadge extends StatelessWidget {
             style: const TextStyle(color: Colors.white, fontSize: 10),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 竖屏视频加载时的进度条动画：白线从中间向两侧展开，再淡出重来。
+class _FeedProgressLoadingBar extends StatefulWidget {
+  const _FeedProgressLoadingBar();
+
+  @override
+  State<_FeedProgressLoadingBar> createState() =>
+      _FeedProgressLoadingBarState();
+}
+
+class _FeedProgressLoadingBarState extends State<_FeedProgressLoadingBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1000),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 48,
+      child: Align(
+        alignment: Alignment.center,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 5),
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, child) {
+              final t = _controller.value;
+              final grow = (t / 0.72).clamp(0.0, 1.0).toDouble();
+              final widthFactor = Curves.easeOutCubic.transform(grow);
+              final opacity = t < 0.72
+                  ? 1.0
+                  : (1 - (t - 0.72) / 0.28).clamp(0.0, 1.0).toDouble();
+              return SizedBox(
+                height: 2,
+                width: double.infinity,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const ColoredBox(color: Colors.white24),
+                    Align(
+                      alignment: Alignment.center,
+                      child: Opacity(
+                        opacity: opacity,
+                        child: FractionallySizedBox(
+                          widthFactor: widthFactor,
+                          heightFactor: 1,
+                          child: const ColoredBox(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }

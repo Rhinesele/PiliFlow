@@ -16,6 +16,12 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 
 abstract final class Update {
+  static const _maxUpdateCommits = 15;
+  static final _fullChangelogLine = RegExp(
+    r'^\*{0,2}Full Changelog\*{0,2}\s*[:：]\s*https?://',
+    caseSensitive: false,
+  );
+
   // 检查更新
   static Future<void> checkUpdate([bool isAuto = true]) async {
     if (kDebugMode) return;
@@ -57,12 +63,26 @@ abstract final class Update {
           SmartDialog.showToast('已是最新版本');
         }
       } else {
+        final latestTag = '${data['tag_name']}';
+        final compare = await _fetchCompare(
+          BuildConfig.versionName,
+          latestTag,
+        );
+        final commits = compare?.commits ?? const <_UpdateCommit>[];
+        final compareUrl = compare?.htmlUrl;
         SmartDialog.show(
           animationType: SmartAnimationType.centerFade_otherSlide,
           builder: (context) {
             final colorScheme = ColorScheme.of(context);
             final rawBody = data['body'];
-            final releaseNotes = rawBody is String ? rawBody.trim() : '';
+            final releaseNotes = _cleanReleaseNotes(
+              rawBody is String ? rawBody.trim() : '',
+            );
+            final displayedCommits =
+                commits.reversed.take(_maxUpdateCommits).toList();
+            final hiddenCount = commits.length - displayedCommits.length;
+            final linkUrl =
+                compareUrl ?? '${Constants.sourceCodeUrl}/commits/main';
             Widget downloadBtn(String text, {String? ext}) => TextButton(
               onPressed: () => onDownload(data, ext: ext),
               child: Text(text),
@@ -76,20 +96,46 @@ abstract final class Update {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${data['tag_name']}',
+                        latestTag,
                         style: const TextStyle(fontSize: 20),
                       ),
-                      const SizedBox(height: 8),
-                      if (releaseNotes.isNotEmpty)
-                        Text(releaseNotes)
-                      else
+                      if (releaseNotes.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(releaseNotes),
+                      ],
+                      if (displayedCommits.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          '本次更新（${commits.length} 个提交）',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: colorScheme.primary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        for (final commit in displayedCommits)
+                          _buildCommitTile(commit, colorScheme),
+                        if (hiddenCount > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              '还有 $hiddenCount 个更早的提交',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colorScheme.outline,
+                              ),
+                            ),
+                          ),
+                      ],
+                      if (releaseNotes.isEmpty && displayedCommits.isEmpty)
                         const Text('该版本暂无更新说明，可点击下方查看提交记录。'),
                       TextButton(
-                        onPressed: () => PageUtils.launchURL(
-                          '${Constants.sourceCodeUrl}/commits/main',
-                        ),
+                        onPressed: () => PageUtils.launchURL(linkUrl),
                         child: Text(
-                          "点此查看完整更新(即commit)内容",
+                          compareUrl != null
+                              ? '查看完整提交对比'
+                              : '点此查看完整更新(即commit)内容',
                           style: TextStyle(color: colorScheme.primary),
                         ),
                       ),
@@ -153,6 +199,137 @@ abstract final class Update {
     return 0;
   }
 
+  static String _cleanReleaseNotes(String notes) {
+    if (notes.isEmpty) return '';
+    final cleaned = notes
+        .split('\n')
+        .where((line) => !_fullChangelogLine.hasMatch(line.trim()))
+        .join('\n')
+        .trim();
+    return cleaned;
+  }
+
+  static Future<_CompareResult?> _fetchCompare(
+    String currentVersion,
+    String latestTag,
+  ) async {
+    try {
+      final segments = Uri.tryParse(Constants.sourceCodeUrl)
+              ?.pathSegments
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          const <String>[];
+      if (segments.length < 2) return null;
+      final base = currentVersion.trim();
+      final head = latestTag.trim();
+      if (base.isEmpty || head.isEmpty) return null;
+      final repo = '${segments[0]}/${segments[1]}';
+      final url = 'https://api.github.com/repos/$repo/compare/'
+          '${Uri.encodeComponent(base)}...${Uri.encodeComponent(head)}';
+      final res = await Request().get(
+        url,
+        options: Options(
+          headers: {
+            'user-agent': BrowserUa.mob,
+            'accept': 'application/vnd.github+json',
+          },
+          extra: {'account': const NoAccount()},
+          sendTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 10),
+        ),
+      );
+      final data = res.data;
+      if (data is! Map) return null;
+      final rawCommits = data['commits'];
+      final commits = <_UpdateCommit>[];
+      if (rawCommits is List) {
+        for (final item in rawCommits) {
+          if (item is! Map) continue;
+          final commit = item['commit'];
+          if (commit is! Map) continue;
+          final rawMessage = commit['message'];
+          if (rawMessage is! String) continue;
+          final message = rawMessage.trim();
+          if (message.isEmpty) continue;
+          final newLine = message.indexOf('\n');
+          final subject = newLine == -1
+              ? message
+              : message.substring(0, newLine).trim();
+          final body = newLine == -1
+              ? ''
+              : message.substring(newLine + 1).trim();
+          final commitUrl = item['html_url'];
+          commits.add(
+            _UpdateCommit(
+              subject: subject.isEmpty ? message : subject,
+              body: body,
+              url: commitUrl is String && commitUrl.isNotEmpty
+                  ? commitUrl
+                  : null,
+            ),
+          );
+        }
+      }
+      final htmlUrl = data['html_url'];
+      return _CompareResult(
+        commits: commits,
+        htmlUrl: htmlUrl is String && htmlUrl.isNotEmpty ? htmlUrl : null,
+      );
+    } catch (e) {
+      if (kDebugMode) debugPrint('failed to fetch compare commits: $e');
+      return null;
+    }
+  }
+
+  static Widget _buildCommitTile(
+    _UpdateCommit commit,
+    ColorScheme colorScheme,
+  ) {
+    return InkWell(
+      onTap: commit.url == null
+          ? null
+          : () => PageUtils.launchURL(commit.url!),
+      borderRadius: BorderRadius.circular(6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '• ',
+              style: TextStyle(color: colorScheme.primary, fontSize: 13),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    commit.subject,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (commit.body.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        commit.body,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // 下载适用于当前系统的安装包
   static Future<void> onDownload(Map data, {String? ext}) async {
     SmartDialog.dismiss();
@@ -184,4 +361,26 @@ abstract final class Update {
       PageUtils.launchURL('${Constants.sourceCodeUrl}/releases/latest');
     }
   }
+}
+
+class _UpdateCommit {
+  const _UpdateCommit({
+    required this.subject,
+    required this.body,
+    this.url,
+  });
+
+  final String subject;
+  final String body;
+  final String? url;
+}
+
+class _CompareResult {
+  const _CompareResult({
+    required this.commits,
+    required this.htmlUrl,
+  });
+
+  final List<_UpdateCommit> commits;
+  final String? htmlUrl;
 }
