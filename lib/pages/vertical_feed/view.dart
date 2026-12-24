@@ -498,6 +498,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                         ),
                       ),
                     ),
+                    _buildVideoLoadingOverlay(),
                     // 底部发弹幕栏放在 PageView 外层，切页时不卸载/重建。
                     _buildPersistentDanmakuBar(progressBottom),
                   ],
@@ -505,6 +506,75 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
         ),
       );
     });
+  }
+
+  Widget _buildVideoLoadingOverlay() {
+    return Positioned.fill(
+      child: Obx(() {
+        if (controller.videos.isEmpty ||
+            controller.panelOpen.value ||
+            controller.upSheetOpen.value ||
+            _replyPanelOpen.value) {
+          return const SizedBox.shrink();
+        }
+        final error = controller.videoError.value;
+        if (error == null && controller.ready.value) {
+          return const SizedBox.shrink();
+        }
+        if (error != null) {
+          return Center(
+            child: Material(
+              color: Colors.black.withValues(alpha: 0.82),
+              borderRadius: BorderRadius.circular(14),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.error_outline,
+                      color: Colors.white,
+                      size: 34,
+                    ),
+                    const SizedBox(height: 10),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 260),
+                      child: Text(
+                        error,
+                        textAlign: TextAlign.center,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton(
+                      onPressed: controller.retryCurrentVideo,
+                      child: const Text('重试'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+        return const IgnorePointer(
+          child: Center(
+            child: SizedBox(
+              width: 34,
+              height: 34,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        );
+      }),
+    );
   }
 
   Widget _buildPersistentDanmakuBar(double progressBottom) {

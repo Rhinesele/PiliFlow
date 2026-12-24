@@ -72,6 +72,9 @@ class VerticalFeedPlayerPool {
 
   final int maxSlots;
   final List<FeedPlayerSlot> _slots = [];
+  final Map<String, Future<void>> _prepareFutures = {};
+  final Set<String> _protectedBvids = {};
+  int _activationEpoch = 0;
 
   final activeBvid = RxnString();
   final generation = 0.obs;
@@ -85,6 +88,24 @@ class VerticalFeedPlayerPool {
   void _touchBvid(String? bvid) {
     if (bvid == null || bvid.isEmpty) return;
     revisionFor(bvid).value++;
+  }
+
+  /// 当前页和即将切换到的下一页不允许被后台预开任务淘汰。
+  void setProtectedBvids(Iterable<String> bvids) {
+    _protectedBvids
+      ..clear()
+      ..addAll(bvids.where((e) => e.isNotEmpty));
+  }
+
+  /// 快速连续切页时让旧 activate 失效，避免旧视频晚到后覆盖当前页。
+  void cancelPendingActivation() {
+    _activationEpoch++;
+  }
+
+  bool _isActivationValid(int epoch, bool Function()? isValid) {
+    return !_disposed &&
+        epoch == _activationEpoch &&
+        (isValid?.call() ?? true);
   }
 
   final isBuffering = false.obs;
@@ -183,10 +204,15 @@ class VerticalFeedPlayerPool {
       player,
       configuration: VideoControllerConfiguration(
         enableHardwareAcceleration: hwdec != null,
-        androidAttachSurfaceAfterVideoParameters: true,
+        androidAttachSurfaceAfterVideoParameters: false,
         hwdec: hwdec,
       ),
     );
+
+    if (Platform.isAndroid) {
+      // 避免 mpv 在换源时用 idle window 重新调整 Android surface，导致切页抖动。
+      player.setProperty('force-window', 'no');
+    }
 
     player.setMediaHeader(
       userAgent: BrowserUa.pc,
@@ -214,11 +240,13 @@ class VerticalFeedPlayerPool {
     final active = activeBvid.value;
     bool evictable(FeedPlayerSlot s) {
       if (s.state == FeedSlotState.opening) return false;
+      final id = s.bvid;
+      if (id != null && _prepareFutures.containsKey(id)) return false;
       if (!evictActive) {
         if (s.state == FeedSlotState.active) return false;
         if (s.bvid == active) return false;
+        if (id != null && _protectedBvids.contains(id)) return false;
       }
-      final id = s.bvid;
       if (!evictActive && id != null && keep != null && keep.contains(id)) {
         return false;
       }
@@ -256,13 +284,13 @@ class VerticalFeedPlayerPool {
 
   Future<void> _resetSlot(FeedPlayerSlot slot) async {
     final oldBvid = slot.bvid;
-    slot.opId++;
-    if (_prestartBvid == slot.bvid) {
+    if (_prestartBvid == oldBvid) {
       _prestartBvid = null;
     }
-    slot.prestarted = false;
-    // 标记为 opening，避免并发 acquire 再次选中正在重置的槽
+    // 先清空槽位绑定，避免重置期间又有同 bvid 的 prepare 命中这个槽。
+    slot.clearBinding();
     slot.state = FeedSlotState.opening;
+    _touchBvid(oldBvid);
     try {
       try {
         await slot.player.setVolume(0);
@@ -273,8 +301,6 @@ class VerticalFeedPlayerPool {
       try {
         await slot.player.stop();
       } catch (_) {}
-      slot.clearBinding();
-      _touchBvid(oldBvid);
     } finally {
       if (slot.state == FeedSlotState.opening) {
         slot.state = FeedSlotState.idle;
@@ -283,6 +309,42 @@ class VerticalFeedPlayerPool {
   }
 
   Future<void> prepare({
+    required String bvid,
+    required String videoUrl,
+    String? audioUrl,
+    int? width,
+    int? height,
+    int? durationMs,
+    Set<String>? keep,
+    Duration? startAt,
+    bool evictActive = false,
+  }) {
+    if (_disposed || bvid.isEmpty || videoUrl.isEmpty) {
+      return Future.value();
+    }
+    final existing = _prepareFutures[bvid];
+    if (existing != null) return existing;
+    late final Future<void> future;
+    future = _prepareImpl(
+      bvid: bvid,
+      videoUrl: videoUrl,
+      audioUrl: audioUrl,
+      width: width,
+      height: height,
+      durationMs: durationMs,
+      keep: keep,
+      startAt: startAt,
+      evictActive: evictActive,
+    ).whenComplete(() {
+      if (identical(_prepareFutures[bvid], future)) {
+        _prepareFutures.remove(bvid);
+      }
+    });
+    _prepareFutures[bvid] = future;
+    return future;
+  }
+
+  Future<void> _prepareImpl({
     required String bvid,
     required String videoUrl,
     String? audioUrl,
@@ -352,7 +414,7 @@ class VerticalFeedPlayerPool {
           extras: extras.isEmpty ? null : extras,
         ),
         play: false,
-      );
+      ).timeout(const Duration(seconds: 20));
       if (_disposed || slot.opId != op) return;
       try {
         await slot.player.setVolume(0);
@@ -378,6 +440,12 @@ class VerticalFeedPlayerPool {
         slot.error = e.toString();
         slot.prestarted = false;
         if (_prestartBvid == bvid) _prestartBvid = null;
+        // 超时/失败时尝试取消底层打开，避免后台继续占用解码器。
+        unawaited(() async {
+          try {
+            await slot!.player.stop();
+          } catch (_) {}
+        }());
       }
       if (kDebugMode) {
         debugPrint('VerticalFeedPlayerPool.prepare error: $e\n$st');
@@ -482,15 +550,35 @@ class VerticalFeedPlayerPool {
     int? durationMs,
     Duration? seekTo,
     bool muted = false,
+    bool Function()? isValid,
   }) async {
     if (_disposed || bvid.isEmpty) return false;
+    final epoch = ++_activationEpoch;
+    bool stillValid() => _isActivationValid(epoch, isValid);
+    if (!stillValid()) return false;
 
     FeedPlayerSlot? target = slotFor(bvid);
-    if (target == null || !target.isReady) {
-      if (videoUrl == null || videoUrl.isEmpty) return false;
+    final needPrepare = target == null ||
+        !target.isReady ||
+        (videoUrl != null &&
+            videoUrl.isNotEmpty &&
+            target.videoUrl != videoUrl);
+    if (needPrepare && (videoUrl == null || videoUrl.isEmpty)) return false;
+
+    // 先暂停旧的 active，准备下一条期间不要让旧视频继续出声。
+    final prevBvid = activeBvid.value;
+    final previous = (prevBvid != null && prevBvid != bvid)
+        ? slotFor(prevBvid)
+        : null;
+    if (previous != null && previous != target) {
+      await _pauseSlotForSwitch(previous, epoch);
+      if (!stillValid()) return false;
+    }
+
+    if (needPrepare) {
       await prepare(
         bvid: bvid,
-        videoUrl: videoUrl,
+        videoUrl: videoUrl!,
         audioUrl: audioUrl,
         width: width,
         height: height,
@@ -498,10 +586,12 @@ class VerticalFeedPlayerPool {
         startAt: seekTo,
         evictActive: maxSlots <= 1,
       );
+      if (!stillValid()) return false;
       target = slotFor(bvid);
     }
 
-    if (_disposed || target == null || !target.isReady) return false;
+    if (target == null || !target.isReady) return false;
+    if (!stillValid()) return false;
 
     if (width != null) target.width = width;
     if (height != null) target.height = height;
@@ -509,12 +599,13 @@ class VerticalFeedPlayerPool {
 
     // 之前为别的页预播的槽先停掉；预播的正是本页则直接接过来
     if (_prestartBvid != null && _prestartBvid != bvid) {
-      unawaited(_stopPrestart());
+      await _stopPrestart();
+      if (!stillValid()) return false;
     }
     if (_prestartBvid == bvid) _prestartBvid = null;
     target.prestarted = false;
 
-    // 旧的 active 槽降回 ready（等一会儿异步暂停）
+    // 旧的 active 槽降回 ready
     for (final s in _slots) {
       if (s.bvid != null &&
           s.bvid != bvid &&
@@ -540,14 +631,21 @@ class VerticalFeedPlayerPool {
     try {
       if (seekTo != null && seekTo > Duration.zero) {
         await target.player.seek(seekTo);
+        if (!stillValid()) return false;
       }
       await target.player.setVolume(muted ? 0 : Pref.playerVolume);
+      if (!stillValid()) return false;
       await target.player.play();
       audioSessionHandler?.setActive(true);
     } catch (e, st) {
       if (kDebugMode) {
         debugPrint('VerticalFeedPlayerPool.activate play error: $e\n$st');
       }
+      if (stillValid()) {
+        target.state = FeedSlotState.failed;
+        target.error = e.toString();
+      }
+      return false;
     }
 
     if ((activeWidth == null || activeWidth == 0) ||
@@ -564,20 +662,18 @@ class VerticalFeedPlayerPool {
       } catch (_) {}
     }
 
-    // 其它槽静音暂停，不阻塞当前视频起播
-    for (final s in _slots) {
-      if (s.bvid == null || s.bvid == bvid) continue;
-      unawaited(_silenceSlot(s));
-    }
-
     // 注意：这里不写 generation，activate 只需要换出声焦点，
     // 槽位 controller/尺寸没变，不需要让所有页重建 Video。
     return true;
   }
 
-  Future<void> _silenceSlot(FeedPlayerSlot slot) async {
+  Future<void> _pauseSlotForSwitch(FeedPlayerSlot slot, int epoch) async {
+    if (epoch != _activationEpoch) return;
     try {
       await slot.player.setVolume(0);
+    } catch (_) {}
+    if (epoch != _activationEpoch) return;
+    try {
       await slot.player.pause();
     } catch (_) {}
   }
@@ -635,6 +731,19 @@ class VerticalFeedPlayerPool {
     }
   }
 
+  /// 加载失败/切到未预加载的视频时暂停旧视频，但不影响随后开始的新 activate。
+  Future<void> pauseActiveForSwitch() async {
+    final epoch = _activationEpoch;
+    final slot = activeSlot;
+    if (slot == null) return;
+    try {
+      await slot.player.pause();
+    } catch (_) {}
+    if (epoch == _activationEpoch) {
+      audioSessionHandler?.setActive(false);
+    }
+  }
+
   Future<void> play() async {
     try {
       await activePlayer?.play();
@@ -668,6 +777,8 @@ class VerticalFeedPlayerPool {
       final id = s.bvid;
       if (id == null) continue;
       if (keepBvids.contains(id)) continue;
+      if (_protectedBvids.contains(id)) continue;
+      if (_prepareFutures.containsKey(id)) continue;
       if (id == activeBvid.value) continue;
       if (s.state == FeedSlotState.opening) continue;
       await _resetSlot(s);
