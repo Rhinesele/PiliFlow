@@ -111,7 +111,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     final offset = page - current;
     if (last != null) {
       final delta = page - last;
-      // 朝相邻页滚过约 20% 就提前静音预播，别等 onPageChanged 才解码
+      // 朝相邻页滚过约 20% 就提前准备目标页（只预加载，不播放）
       if (delta > 0 && offset > 0.2) {
         controller.onPageScrollHint(current + 1);
       } else if (delta < 0 && offset < -0.2) {
@@ -395,31 +395,50 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
               : Stack(
                   fit: StackFit.expand,
                   children: [
-                    PageView.builder(
-                      controller: pageController!,
-                      scrollDirection: Axis.vertical,
-                      allowImplicitScrolling: true,
-                      physics: panelOpen
-                          ? const NeverScrollableScrollPhysics()
-                          : const PageScrollPhysics(),
-                      itemCount: controller.videos.length,
-                      onPageChanged: (index) {
-                        controller.closePanel();
-                        unawaited(controller.playIndex(index));
-                        if (index >= controller.videos.length - 3) {
-                          unawaited(controller.loadMore());
+                    NotificationListener<ScrollNotification>(
+                      onNotification: (notification) {
+                        if (notification.depth == 0) {
+                          if (notification is ScrollStartNotification &&
+                              notification.dragDetails != null) {
+                            controller.perf.noteSwipeStart();
+                          } else if (notification is ScrollEndNotification) {
+                            final settledIndex =
+                                pageController.page?.round() ??
+                                    controller.currentIndex.value;
+                            controller.perf.noteSwipeSettled(
+                              index: settledIndex,
+                              bvid: controller.currentItem?.bvid,
+                            );
+                          }
                         }
+                        return false;
                       },
-                      itemBuilder: (context, index) {
-                        final item = controller.videos[index];
-                        return _VideoPage(
-                          key: ValueKey(item.bvid ?? item.aid),
-                          controller: controller,
-                          index: index,
-                          title: item.title ?? '',
-                          replyPanelOpen: _replyPanelOpen,
-                        );
-                      },
+                      child: PageView.builder(
+                        controller: pageController!,
+                        scrollDirection: Axis.vertical,
+                        allowImplicitScrolling: true,
+                        physics: panelOpen
+                            ? const NeverScrollableScrollPhysics()
+                            : const PageScrollPhysics(),
+                        itemCount: controller.videos.length,
+                        onPageChanged: (index) {
+                          controller.closePanel();
+                          unawaited(controller.playIndex(index));
+                          if (index >= controller.videos.length - 3) {
+                            unawaited(controller.loadMore());
+                          }
+                        },
+                        itemBuilder: (context, index) {
+                          final item = controller.videos[index];
+                          return _VideoPage(
+                            key: ValueKey(item.bvid ?? item.aid),
+                            controller: controller,
+                            index: index,
+                            title: item.title ?? '',
+                            replyPanelOpen: _replyPanelOpen,
+                          );
+                        },
+                      ),
                     ),
                     // 顶部按钮固定在 PageView 外层，滑动切页时不跟着页面走
                     Positioned(

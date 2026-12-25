@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_perf.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -68,9 +69,21 @@ class FeedPlayerSlot {
 /// B 站式竖屏：最多 3 路 media_kit Player；每页常驻绑定自己的 VideoController。
 /// 只有 active 槽出声，其余槽静音暂停；滑动只是切换出声焦点。
 class VerticalFeedPlayerPool {
-  VerticalFeedPlayerPool({this.maxSlots = 3});
+  VerticalFeedPlayerPool({
+    this.maxSlots = 3,
+    this.perf,
+  }) {
+    // media_kit 1.1.11 (73771ec) 没有 Player.swapSource()。
+    // 当前策略：复用同一个 Player/VideoController，只调用 open(play: false)。
+    perf?.noteSourceStrategy(
+      strategy: _sourceStrategy,
+      swapSourceSupported: false,
+    );
+  }
 
+  static const _sourceStrategy = 'reuse_open';
   final int maxSlots;
+  final VerticalFeedPerf? perf;
   final List<FeedPlayerSlot> _slots = [];
   final Map<String, Future<void>> _prepareFutures = {};
   final Set<String> _protectedBvids = {};
@@ -132,9 +145,15 @@ class VerticalFeedPlayerPool {
   Duration get activePosition => _activePosition;
 
   void Function()? onCompleted;
+  void Function(String bvid, int positionMs)? onFirstFrame;
 
   /// 当前被静音预播的 bvid（最多一条），切换/取消时回收
   String? _prestartBvid;
+
+  bool _firstFramePending = false;
+  String? _firstFrameBvid;
+  int? _firstFrameEpoch;
+  int _firstFrameBasePositionMs = 0;
 
   bool _disposed = false;
 
@@ -181,7 +200,38 @@ class VerticalFeedPlayerPool {
     }
   }
 
+  String get perfSummary {
+    var active = 0;
+    var ready = 0;
+    var opening = 0;
+    var failed = 0;
+    var idle = 0;
+    for (final s in _slots) {
+      switch (s.state) {
+        case FeedSlotState.active:
+          active++;
+          break;
+        case FeedSlotState.ready:
+          ready++;
+          break;
+        case FeedSlotState.opening:
+          opening++;
+          break;
+        case FeedSlotState.failed:
+          failed++;
+          break;
+        case FeedSlotState.idle:
+          idle++;
+          break;
+      }
+    }
+    return 'players=${_slots.length}/$maxSlots active=$active '
+        'ready=$ready opening=$opening failed=$failed idle=$idle '
+        'preparing=${_prepareFutures.length} epoch=$_activationEpoch';
+  }
+
   Future<FeedPlayerSlot> _createSlot() async {
+    final sw = Stopwatch()..start();
     final opt = <String, String>{
       'video-sync': Pref.videoSync,
       if (Platform.isAndroid) 'ao': Pref.audioOutput,
@@ -219,6 +269,10 @@ class VerticalFeedPlayerPool {
       referer: HttpString.baseUrl,
     );
 
+    perf?.notePlayerCreate(
+      elapsedMs: sw.elapsedMilliseconds,
+      players: _slots.length + 1,
+    );
     return FeedPlayerSlot(player: player, videoController: vc);
   }
 
@@ -282,8 +336,15 @@ class VerticalFeedPlayerPool {
 
   Map<String, String> _bufferExtras() => Pref.initBuffer();
 
+  String _describeBuffer(Map<String, String> extras) =>
+      'cache_secs=${extras['cache-secs']} '
+      'hysteresis=${extras['demuxer-hysteresis-secs']} '
+      'max_bytes=${extras['demuxer-max-bytes']} '
+      'back_bytes=${extras['demuxer-max-back-bytes']}';
+
   Future<void> _resetSlot(FeedPlayerSlot slot) async {
     final oldBvid = slot.bvid;
+    final sw = Stopwatch()..start();
     if (_prestartBvid == oldBvid) {
       _prestartBvid = null;
     }
@@ -306,6 +367,11 @@ class VerticalFeedPlayerPool {
         slot.state = FeedSlotState.idle;
       }
     }
+    perf?.noteSlotReset(
+      bvid: oldBvid,
+      elapsedMs: sw.elapsedMilliseconds,
+      state: perfSummary,
+    );
   }
 
   Future<void> prepare({
@@ -323,7 +389,10 @@ class VerticalFeedPlayerPool {
       return Future.value();
     }
     final existing = _prepareFutures[bvid];
-    if (existing != null) return existing;
+    if (existing != null) {
+      perf?.notePrepareCoalesced(bvid);
+      return existing;
+    }
     late final Future<void> future;
     future = _prepareImpl(
       bvid: bvid,
@@ -404,18 +473,49 @@ class VerticalFeedPlayerPool {
     slot.prestarted = false;
     slot.state = FeedSlotState.opening;
 
+    final prepareSw = Stopwatch()..start();
     try {
       final mediaUrl = _buildMediaUrl(videoUrl, audioUrl);
       final extras = _bufferExtras();
-      await slot.player.open(
-        Media(
-          mediaUrl,
-          start: startAt,
-          extras: extras.isEmpty ? null : extras,
-        ),
-        play: false,
-      ).timeout(const Duration(seconds: 20));
-      if (_disposed || slot.opId != op) return;
+      perf?.noteOpenStart(
+        bvid: bvid,
+        path: _sourceStrategy,
+        buffer: _describeBuffer(extras),
+        state: perfSummary,
+      );
+      final openSw = Stopwatch()..start();
+      try {
+        await slot.player.open(
+          Media(
+            mediaUrl,
+            start: startAt,
+            extras: extras.isEmpty ? null : extras,
+          ),
+          play: false,
+        ).timeout(const Duration(seconds: 20));
+        perf?.noteOpenEnd(
+          bvid: bvid,
+          elapsedMs: openSw.elapsedMilliseconds,
+          ok: true,
+          state: perfSummary,
+        );
+      } catch (_) {
+        perf?.noteOpenEnd(
+          bvid: bvid,
+          elapsedMs: openSw.elapsedMilliseconds,
+          ok: false,
+          state: perfSummary,
+        );
+        rethrow;
+      }
+      if (_disposed || slot.opId != op) {
+        perf?.notePrepareDiscarded(
+          bvid: bvid,
+          reason: 'stale_after_open',
+          state: perfSummary,
+        );
+        return;
+      }
       try {
         await slot.player.setVolume(0);
       } catch (_) {}
@@ -429,9 +529,22 @@ class VerticalFeedPlayerPool {
           await slot.player.seek(Duration.zero);
         } catch (_) {}
       }
-      if (_disposed || slot.opId != op) return;
+      if (_disposed || slot.opId != op) {
+        perf?.notePrepareDiscarded(
+          bvid: bvid,
+          reason: 'stale_after_seek',
+          state: perfSummary,
+        );
+        return;
+      }
       slot.state = FeedSlotState.ready;
       _seedDuration(slot, op);
+      perf?.noteSlotReady(
+        bvid: bvid,
+        totalMs: prepareSw.elapsedMilliseconds,
+        openMs: openSw.elapsedMilliseconds,
+        state: perfSummary,
+      );
       _touchBvid(bvid);
       generation.value++;
     } catch (e, st) {
@@ -440,6 +553,11 @@ class VerticalFeedPlayerPool {
         slot.error = e.toString();
         slot.prestarted = false;
         if (_prestartBvid == bvid) _prestartBvid = null;
+        perf?.notePrepareDiscarded(
+          bvid: bvid,
+          reason: 'open_error',
+          state: perfSummary,
+        );
         // 超时/失败时尝试取消底层打开，避免后台继续占用解码器。
         unawaited(() async {
           try {
@@ -635,9 +753,28 @@ class VerticalFeedPlayerPool {
       }
       await target.player.setVolume(muted ? 0 : Pref.playerVolume);
       if (!stillValid()) return false;
+      _firstFramePending = true;
+      _firstFrameBvid = bvid;
+      _firstFrameEpoch = epoch;
+      try {
+        _firstFrameBasePositionMs =
+            target.player.state.position.inMilliseconds;
+      } catch (_) {
+        _firstFrameBasePositionMs = 0;
+      }
       await target.player.play();
+      if (!stillValid()) {
+        if (_firstFrameEpoch == epoch) _firstFramePending = false;
+        if (activeBvid.value == bvid) {
+          try {
+            await target.player.pause();
+          } catch (_) {}
+        }
+        return false;
+      }
       audioSessionHandler?.setActive(true);
     } catch (e, st) {
+      if (_firstFrameEpoch == epoch) _firstFramePending = false;
       if (kDebugMode) {
         debugPrint('VerticalFeedPlayerPool.activate play error: $e\n$st');
       }
@@ -707,6 +844,7 @@ class VerticalFeedPlayerPool {
       _activePosition = d;
       positionSec.value = d.inSeconds;
       if (!_positionCtrl.isClosed) _positionCtrl.add(d);
+      _maybeNoteFirstFrame(d);
     });
     _durSub = player.stream.duration.listen((d) {
       if (!_disposed && d.inSeconds > 0) durationSec.value = d.inSeconds;
@@ -719,6 +857,16 @@ class VerticalFeedPlayerPool {
     _completedSub = player.stream.completed.listen((v) {
       if (!_disposed && v) onCompleted?.call();
     });
+  }
+
+  void _maybeNoteFirstFrame(Duration position) {
+    if (!_firstFramePending) return;
+    final bvid = _firstFrameBvid;
+    if (bvid == null || activeBvid.value != bvid) return;
+    if (_firstFrameEpoch != _activationEpoch) return;
+    if (position.inMilliseconds <= _firstFrameBasePositionMs) return;
+    _firstFramePending = false;
+    onFirstFrame?.call(bvid, position.inMilliseconds);
   }
 
   Future<void> pause({bool releaseAudioFocus = true}) async {
@@ -788,8 +936,12 @@ class VerticalFeedPlayerPool {
   }
 
   Future<void> dispose() async {
+    final sw = Stopwatch()..start();
+    final playerCount = _slots.length;
     _disposed = true;
     onCompleted = null;
+    onFirstFrame = null;
+    _firstFramePending = false;
     _prestartBvid = null;
     await _bufSub?.cancel();
     await _posSub?.cancel();
@@ -802,12 +954,20 @@ class VerticalFeedPlayerPool {
     _playSub = null;
     _completedSub = null;
     for (final s in _slots) {
+      final playerSw = Stopwatch()..start();
       try {
         await s.player.dispose();
       } catch (_) {}
+      perf?.notePlayerDispose(playerSw.elapsedMilliseconds);
     }
     _slots.clear();
+    _prepareFutures.clear();
+    _protectedBvids.clear();
     activeBvid.value = null;
+    perf?.notePoolDispose(
+      players: playerCount,
+      elapsedMs: sw.elapsedMilliseconds,
+    );
     if (!_positionCtrl.isClosed) await _positionCtrl.close();
     if (!_playingCtrl.isClosed) await _playingCtrl.close();
   }

@@ -13,6 +13,7 @@ import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/models_new/space/space_archive/item.dart';
 import 'package:PiliPlus/pages/common/common_controller.dart';
 import 'package:PiliPlus/pages/vertical_feed/feed_meta.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_perf.dart';
 import 'package:PiliPlus/pages/vertical_feed/player_pool.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
@@ -37,6 +38,14 @@ enum VerticalFeedPlayMode {
 }
 
 class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
+  VerticalFeedController() {
+    perf = VerticalFeedPerf();
+    playerPool = VerticalFeedPlayerPool(
+      maxSlots: DevicePerf.isLowEnd ? 1 : 3,
+      perf: perf,
+    );
+  }
+
   final videos = <RcmdVideoItemAppModel>[].obs;
   final currentIndex = 0.obs;
   final ready = false.obs;
@@ -134,9 +143,8 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   /// 方案B：最多 3 路 media_kit 预开池，消除每次 setDataSource 的卡顿
   /// 低配设备只用单路，避免多路解码器互相抢资源导致播放卡顿。
-  final VerticalFeedPlayerPool playerPool = VerticalFeedPlayerPool(
-    maxSlots: DevicePerf.isLowEnd ? 1 : 3,
-  );
+  late final VerticalFeedPlayerPool playerPool;
+  late final VerticalFeedPerf perf;
 
   VideoController? get videoController => playerPool.activeVideoController;
 
@@ -149,6 +157,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   Worker? _audioPlayWorker;
   Worker? _audioBufferWorker;
+  Worker? _perfBufferWorker;
   bool _audioServiceAttached = false;
   Future<void>? Function()? _savedOnPlay;
   Future<void>? Function()? _savedOnPause;
@@ -193,12 +202,22 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   }
 
   void _failVideo(String? bvid, String message) {
+    perf.noteSwitchFailed(bvid, message);
     videoError.value = message;
     ready.value = false;
     if (bvid != null && bvid.isNotEmpty) {
       _urlCache.remove(bvid);
     }
     unawaited(playerPool.pauseActiveForSwitch());
+  }
+
+  void _onPoolFirstFrame(String bvid, int positionMs) {
+    if (_disposed || currentItem?.bvid != bvid) return;
+    perf.noteFirstFrame(
+      bvid: bvid,
+      positionMs: positionMs,
+      state: playerPool.perfSummary,
+    );
   }
 
   String formatCount(num n) => NumUtils.numFormat(n);
@@ -360,6 +379,11 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     playerPool.onCompleted = () {
       if (!_disposed) unawaited(_handleCompleted());
     };
+    playerPool.onFirstFrame = _onPoolFirstFrame;
+    _perfBufferWorker = ever(
+      playerPool.isBuffering,
+      (buffering) => perf.noteBuffering(buffering == true),
+    );
     _audioPlayWorker = ever(
       playerPool.isPlaying,
       (_) => _syncAudioPlayback(),
@@ -751,6 +775,15 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   Future<void> playIndex(int index) async {
     if (_disposed || index < 0 || index >= videos.length) return;
 
+    final requestBvid = videos[index].bvid;
+    perf.noteSwitchRequest(
+      index: index,
+      bvid: requestBvid,
+      preloaded: requestBvid != null &&
+          playerPool.controllerFor(requestBvid) != null,
+      buffering: playerPool.isBuffering.value,
+    );
+
     closePanel();
     _swipeHintIndex = -1;
 
@@ -874,6 +907,12 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       _initialProgressMs = null;
 
       // ===== 方案B：用播放器池 activate，已预开的条目不再 setDataSource =====
+      final activateSw = Stopwatch()..start();
+      perf.noteActivateStart(
+        index,
+        bvid,
+        state: playerPool.perfSummary,
+      );
       final ok = await playerPool.activate(
         bvid,
         videoUrl: videoUrl,
@@ -886,6 +925,13 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
             : null,
         muted: muted.value,
         isValid: () => !_disposed && token == _loadToken,
+      );
+      perf.noteActivateEnd(
+        index,
+        bvid,
+        ok: ok,
+        elapsedMs: activateSw.elapsedMilliseconds,
+        state: playerPool.perfSummary,
       );
 
       if (_disposed || token != _loadToken) return;
@@ -1660,6 +1706,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     _disposed = true;
     _audioPlayWorker?.dispose();
     _audioBufferWorker?.dispose();
+    _perfBufferWorker?.dispose();
     final handler = videoPlayerServiceHandler;
     final ownsVertical = handler?.verticalOwner == this;
     detachAudioService();
@@ -1667,7 +1714,8 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       handler?.onVerticalFeedDispose();
     }
     playerPool.onCompleted = null;
-    unawaited(playerPool.dispose());
+    perf.dispose();
+    unawaited(playerPool.dispose().whenComplete(perf.logSummary));
     // 竖屏退出时顺带停掉单例，避免回详情页串音
     try {
       player.removeStatusLister(_onPlayerStatus);
