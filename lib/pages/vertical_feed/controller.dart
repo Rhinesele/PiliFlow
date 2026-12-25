@@ -158,6 +158,12 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   int _loadToken = 0;
   Future<void> _speedQueue = Future<void>.value();
   int _swipeHintIndex = -1;
+  final Stopwatch _pageChangeClock = Stopwatch()..start();
+  Timer? _pageChangeTimer;
+  int? _pendingPageIndex;
+  int? _lastPageChangeMs;
+  static const _rapidPageChangeWindowMs = 120;
+  static const _rapidPageChangeDebounceMs = 60;
   bool _disposed = false;
   bool _handlingCompletion = false;
 
@@ -378,6 +384,11 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   @override
   void onInit() {
     super.onInit();
+    perf.noteSessionStart(
+      maxSlots: playerPool.maxSlots,
+      lowEnd: DevicePerf.isLowEnd,
+      network: prefetchPolicy.debugLabel,
+    );
     player.isVertical = true;
     // 每次进入竖屏都以保存的弹幕开关为准，避免沿用其他页面遗留的临时状态
     player.enableShowDanmaku.value = Pref.enableShowDanmaku;
@@ -538,6 +549,10 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   @override
   Future<void> onRefresh() async {
+    _pageChangeTimer?.cancel();
+    _pageChangeTimer = null;
+    _pendingPageIndex = null;
+    _lastPageChangeMs = null;
     _clearMetaCache();
     if (_upMid != null) {
       videos.clear();
@@ -778,8 +793,51 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     }
   }
 
+  /// PageView 翻页入口。快速连续翻页时只处理最终停留的页，
+  /// 中间页不再启动播放器，避免多组 open/activate 交错。
+  void onPageChanged(int index) {
+    if (_disposed) return;
+    final now = _pageChangeClock.elapsedMilliseconds;
+    final last = _lastPageChangeMs;
+    _lastPageChangeMs = now;
+    if (last != null && now - last < _rapidPageChangeWindowMs) {
+      // 最新优先：让旧请求立即失效并取消其预打开，不等待旧 open 收尾，
+      // 然后只调度最终停留页，避免中间页多个 open/activate 交错。
+      _pageChangeTimer?.cancel();
+      _pendingPageIndex = index;
+      currentIndex.value = index;
+      ready.value = false;
+      videoError.value = null;
+      _refreshProtectedBvids();
+      _loadToken++;
+      playerPool.cancelPendingActivation();
+      playerPool.cancelPendingPrepares();
+      perf.noteRapidPageChange(index);
+      unawaited(playerPool.pauseActiveForSwitch());
+      _pageChangeTimer = Timer(
+        const Duration(milliseconds: _rapidPageChangeDebounceMs),
+        () {
+          final pending = _pendingPageIndex;
+          _pendingPageIndex = null;
+          _pageChangeTimer = null;
+          if (!_disposed && pending != null) {
+            unawaited(playIndex(pending));
+          }
+        },
+      );
+      return;
+    }
+    _pageChangeTimer?.cancel();
+    _pageChangeTimer = null;
+    _pendingPageIndex = null;
+    unawaited(playIndex(index));
+  }
+
   Future<void> playIndex(int index) async {
     if (_disposed || index < 0 || index >= videos.length) return;
+    _pageChangeTimer?.cancel();
+    _pageChangeTimer = null;
+    _pendingPageIndex = null;
 
     final requestBvid = videos[index].bvid;
     perf.noteSwitchRequest(
@@ -818,6 +876,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
     // 快速切页时取消旧 activate，并保护当前页和下一页不被后台预开淘汰。
     playerPool.cancelPendingActivation();
     _refreshProtectedBvids();
+    playerPool.cancelPendingPrepares();
     videoError.value = null;
 
     // 只有本页已有画面且地址缓存仍在时才保持 ready，避免沿用上一条视频的 ready 状态。
@@ -1724,6 +1783,9 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   void disposePlayer() {
     if (_disposed) return;
     _disposed = true;
+    _pageChangeTimer?.cancel();
+    _pageChangeTimer = null;
+    _pendingPageIndex = null;
     _audioPlayWorker?.dispose();
     _audioBufferWorker?.dispose();
     _perfBufferWorker?.dispose();

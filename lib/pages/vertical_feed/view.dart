@@ -423,7 +423,7 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                         itemCount: controller.videos.length,
                         onPageChanged: (index) {
                           controller.closePanel();
-                          unawaited(controller.playIndex(index));
+                          controller.onPageChanged(index);
                           if (index >= controller.videos.length - 3) {
                             unawaited(controller.loadMore());
                           }

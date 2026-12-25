@@ -12,6 +12,7 @@ class VerticalFeedPerf {
   static const _tag = '[VF_PERF]';
   static const _frameBudgetUs = 16667;
   static const _maxSamples = 200;
+  static const _settleKeepUs = 2000000;
 
   final bool _enabled = Pref.enableLog;
   final Stopwatch _clock = Stopwatch()..start();
@@ -53,6 +54,8 @@ class VerticalFeedPerf {
   int _resetMs = 0;
   int _playerDisposes = 0;
   int _playerDisposeMs = 0;
+  int _prepareCancels = 0;
+  int _rapidPageChanges = 0;
 
   VerticalFeedPerf() {
     if (_enabled) {
@@ -84,6 +87,16 @@ class VerticalFeedPerf {
   }) {
     _log(
       'source_strategy=$strategy swap_source_supported=$swapSourceSupported',
+    );
+  }
+
+  void noteSessionStart({
+    required int maxSlots,
+    required bool lowEnd,
+    required String network,
+  }) {
+    _log(
+      'session max_slots=$maxSlots low_end=$lowEnd $network',
     );
   }
 
@@ -120,6 +133,10 @@ class VerticalFeedPerf {
   }) {
     if (!_enabled) return;
     final now = _nowUs();
+    final lastSettle = _swipeSettleUs;
+    if (lastSettle != null && now - lastSettle > _settleKeepUs) {
+      _swipeSettleUs = null;
+    }
     final previousPending = _firstFramePending;
     final previousBvid = _requestBvid;
     final swipeActive =
@@ -131,7 +148,6 @@ class VerticalFeedPerf {
     _firstFramePending = true;
     _firstFrameAtUs = null;
     _afterSettleSampleRecorded = false;
-    _swipeSettleUs = null;
     _bufferedUs = 0;
     _bufferingStartUs = buffering ? now : null;
     if (previousPending) _supersededSwitches++;
@@ -327,6 +343,16 @@ class VerticalFeedPerf {
     _log('prepare_coalesced bvid=$bvid');
   }
 
+  void notePrepareCancel(String bvid) {
+    _prepareCancels++;
+    _log('prepare_cancel bvid=$bvid');
+  }
+
+  void noteRapidPageChange(int index) {
+    _rapidPageChanges++;
+    _log('rapid_page_change index=$index action=debounce');
+  }
+
   void notePlayerCreate({
     required int elapsedMs,
     required int players,
@@ -367,7 +393,9 @@ class VerticalFeedPerf {
       'player_creates=$_playerCreates/${_playerCreateMs}ms '
       'opens=$_openCount/${_openMs}ms open_failures=$_openFailures '
       'resets=$_resetCount/${_resetMs}ms '
-      'disposals=$_playerDisposes/${_playerDisposeMs}ms',
+      'disposals=$_playerDisposes/${_playerDisposeMs}ms '
+      'prepare_cancels=$_prepareCancels '
+      'rapid_page_changes=$_rapidPageChanges',
     );
   }
 

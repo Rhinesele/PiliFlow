@@ -83,6 +83,7 @@ class VerticalFeedPlayerPool {
   final List<FeedPlayerSlot> _slots = [];
   final Map<String, Future<void>> _prepareFutures = {};
   final Set<String> _protectedBvids = {};
+  final Set<String> _cancelPreparingBvids = {};
   int _activationEpoch = 0;
 
   final activeBvid = RxnString();
@@ -109,6 +110,28 @@ class VerticalFeedPlayerPool {
   /// 快速连续切页时让旧 activate 失效，避免旧视频晚到后覆盖当前页。
   void cancelPendingActivation() {
     _activationEpoch++;
+  }
+
+  /// 取消不再需要的预打开任务。调用后立即 stop 对应 Player，
+  /// 打开 future 会在 opId/取消标记保护下自行丢弃结果，不会抢走当前页槽位。
+  void cancelPendingPrepares({Set<String> keep = const {}}) {
+    if (_disposed) return;
+    for (final s in _slots) {
+      final bvid = s.bvid;
+      if (bvid == null || s.state != FeedSlotState.opening) continue;
+      if (keep.contains(bvid) ||
+          _protectedBvids.contains(bvid) ||
+          bvid == activeBvid.value) {
+        continue;
+      }
+      if (!_cancelPreparingBvids.add(bvid)) continue;
+      perf?.notePrepareCancel(bvid);
+      unawaited(() async {
+        try {
+          await s.player.stop();
+        } catch (_) {}
+      }());
+    }
   }
 
   bool _isActivationValid(int epoch, bool Function()? isValid) {
@@ -215,7 +238,9 @@ class VerticalFeedPlayerPool {
     }
     return 'players=${_slots.length}/$maxSlots active=$active '
         'ready=$ready opening=$opening failed=$failed idle=$idle '
-        'preparing=${_prepareFutures.length} epoch=$_activationEpoch';
+        'preparing=${_prepareFutures.length} '
+        'cancelling=${_cancelPreparingBvids.length} '
+        'epoch=$_activationEpoch';
   }
 
   Future<FeedPlayerSlot> _createSlot() async {
@@ -426,8 +451,23 @@ class VerticalFeedPlayerPool {
     }
     final existing = _prepareFutures[bvid];
     if (existing != null) {
-      perf?.notePrepareCoalesced(bvid);
-      return existing;
+      if (!_cancelPreparingBvids.contains(bvid)) {
+        perf?.notePrepareCoalesced(bvid);
+        return existing;
+      }
+      // 这次预打开正在取消：等它收尾后再按新请求重新打开，
+      // 避免把已取消的旧任务误当成最终页面可用的槽。
+      return existing.then((_) => prepare(
+            bvid: bvid,
+            videoUrl: videoUrl,
+            audioUrl: audioUrl,
+            width: width,
+            height: height,
+            durationMs: durationMs,
+            keep: keep,
+            startAt: startAt,
+            evictActive: evictActive,
+          ));
     }
     late final Future<void> future;
     future = _prepareImpl(
@@ -441,6 +481,7 @@ class VerticalFeedPlayerPool {
       startAt: startAt,
       evictActive: evictActive,
     ).whenComplete(() {
+      _cancelPreparingBvids.remove(bvid);
       if (identical(_prepareFutures[bvid], future)) {
         _prepareFutures.remove(bvid);
       }
@@ -497,6 +538,11 @@ class VerticalFeedPlayerPool {
       );
     }
     if (_disposed || slot == null) return;
+    if (_cancelPreparingBvids.contains(bvid)) {
+      slot.clearBinding();
+      slot.state = FeedSlotState.idle;
+      return;
+    }
 
     final op = ++slot.opId;
     slot.bvid = bvid;
@@ -544,12 +590,23 @@ class VerticalFeedPlayerPool {
         );
         rethrow;
       }
-      if (_disposed || slot.opId != op) {
-        perf?.notePrepareDiscarded(
-          bvid: bvid,
-          reason: 'stale_after_open',
-          state: perfSummary,
-        );
+      final cancelledAfterOpen = _cancelPreparingBvids.contains(bvid);
+      if (cancelledAfterOpen || _disposed || slot.opId != op) {
+        if (cancelledAfterOpen && !_disposed && slot.opId == op) {
+          slot.clearBinding();
+          slot.state = FeedSlotState.idle;
+          perf?.notePrepareDiscarded(
+            bvid: bvid,
+            reason: 'cancelled_after_open',
+            state: perfSummary,
+          );
+        } else {
+          perf?.notePrepareDiscarded(
+            bvid: bvid,
+            reason: 'stale_after_open',
+            state: perfSummary,
+          );
+        }
         return;
       }
       try {
@@ -565,12 +622,23 @@ class VerticalFeedPlayerPool {
           await slot.player.seek(Duration.zero);
         } catch (_) {}
       }
-      if (_disposed || slot.opId != op) {
-        perf?.notePrepareDiscarded(
-          bvid: bvid,
-          reason: 'stale_after_seek',
-          state: perfSummary,
-        );
+      final cancelledAfterSeek = _cancelPreparingBvids.contains(bvid);
+      if (cancelledAfterSeek || _disposed || slot.opId != op) {
+        if (cancelledAfterSeek && !_disposed && slot.opId == op) {
+          slot.clearBinding();
+          slot.state = FeedSlotState.idle;
+          perf?.notePrepareDiscarded(
+            bvid: bvid,
+            reason: 'cancelled_after_seek',
+            state: perfSummary,
+          );
+        } else {
+          perf?.notePrepareDiscarded(
+            bvid: bvid,
+            reason: 'stale_after_seek',
+            state: perfSummary,
+          );
+        }
         return;
       }
       slot.state = FeedSlotState.ready;
@@ -584,6 +652,18 @@ class VerticalFeedPlayerPool {
       _touchBvid(bvid);
       generation.value++;
     } catch (e, st) {
+      if (_cancelPreparingBvids.contains(bvid)) {
+        if (!_disposed && slot.opId == op) {
+          slot.clearBinding();
+          slot.state = FeedSlotState.idle;
+        }
+        perf?.notePrepareDiscarded(
+          bvid: bvid,
+          reason: 'cancelled_open_error',
+          state: perfSummary,
+        );
+        return;
+      }
       if (slot.opId == op) {
         slot.state = FeedSlotState.failed;
         slot.error = e.toString();
@@ -814,6 +894,9 @@ class VerticalFeedPlayerPool {
     });
   }
 
+  /// media_kit 的 VideoController.waitUntilFirstFrameRendered 只对首次创建
+  /// 生效，复用控制器换源时不会重置，因此这里用激活后首次播放位置推进
+  /// 近似首帧时间；该时间会与 open/activate 耗时一起记录。
   void _maybeNoteFirstFrame(Duration position) {
     if (!_firstFramePending) return;
     final bvid = _firstFrameBvid;
@@ -916,6 +999,7 @@ class VerticalFeedPlayerPool {
     _slots.clear();
     _prepareFutures.clear();
     _protectedBvids.clear();
+    _cancelPreparingBvids.clear();
     activeBvid.value = null;
     perf?.notePoolDispose(
       players: playerCount,
