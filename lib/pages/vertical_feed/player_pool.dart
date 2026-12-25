@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/pages/vertical_feed/feed_perf.dart';
+import 'package:PiliPlus/pages/vertical_feed/prefetch_policy.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -39,12 +40,6 @@ class FeedPlayerSlot {
 
   FeedSlotState state = FeedSlotState.idle;
 
-  /// 是否被滚动提示静音预播中（还没成为 active）
-  bool prestarted = false;
-
-  /// 是否已经真正出过画面（播放/预播过），用于决定是否还盖封面
-  bool rendered = false;
-
   /// 每次换绑/重置 +1，异步 open/seek 完成后校验，作废过期操作
   int opId = 0;
 
@@ -60,8 +55,6 @@ class FeedPlayerSlot {
     durationMs = null;
     error = null;
     state = FeedSlotState.idle;
-    prestarted = false;
-    rendered = false;
     opId++;
   }
 }
@@ -72,6 +65,7 @@ class VerticalFeedPlayerPool {
   VerticalFeedPlayerPool({
     this.maxSlots = 3,
     this.perf,
+    this.prefetchPolicy,
   }) {
     // media_kit 1.1.11 (73771ec) 没有 Player.swapSource()。
     // 当前策略：复用同一个 Player/VideoController，只调用 open(play: false)。
@@ -82,8 +76,10 @@ class VerticalFeedPlayerPool {
   }
 
   static const _sourceStrategy = 'reuse_open';
+  static const _defaultPreloadBytes = 1572864;
   final int maxSlots;
   final VerticalFeedPerf? perf;
+  final VerticalFeedPrefetchPolicy? prefetchPolicy;
   final List<FeedPlayerSlot> _slots = [];
   final Map<String, Future<void>> _prepareFutures = {};
   final Set<String> _protectedBvids = {};
@@ -147,9 +143,6 @@ class VerticalFeedPlayerPool {
   void Function()? onCompleted;
   void Function(String bvid, int positionMs)? onFirstFrame;
 
-  /// 当前被静音预播的 bvid（最多一条），切换/取消时回收
-  String? _prestartBvid;
-
   bool _firstFramePending = false;
   String? _firstFrameBvid;
   int? _firstFrameEpoch;
@@ -181,11 +174,6 @@ class VerticalFeedPlayerPool {
     final s = slotFor(bvid);
     return (s?.width, s?.height);
   }
-
-  bool isPrestarted(String? bvid) =>
-      bvid != null && _prestartBvid == bvid && (slotFor(bvid)?.prestarted ?? false);
-
-  bool hasRendered(String? bvid) => slotFor(bvid)?.rendered ?? false;
 
   VideoController? get activeVideoController => activeSlot?.videoController;
 
@@ -334,7 +322,58 @@ class VerticalFeedPlayerPool {
         '%${audioUrl.length}%$audioUrl';
   }
 
-  Map<String, String> _bufferExtras() => Pref.initBuffer();
+  /// media_kit 1.1.11 没有 Player.swapSource()。
+  /// 正常切页复用同一个 Player/VideoController，通过 open(play:false) 换源。
+  Future<void> _openOnReusedSlot(FeedPlayerSlot slot, Media media) {
+    return slot.player
+        .open(media, play: false)
+        .timeout(const Duration(seconds: 20));
+  }
+
+  Map<String, String> _bufferExtras() {
+    final bytes = prefetchPolicy?.preloadBytes ?? _defaultPreloadBytes;
+    return {
+      'cache': 'yes',
+      'cache-secs':
+          VerticalFeedPrefetchPolicy.startupCacheSecs.toStringAsFixed(3),
+      'demuxer-hysteresis-secs': VerticalFeedPrefetchPolicy
+          .startupHysteresisSecs
+          .toStringAsFixed(3),
+      'demuxer-max-bytes': bytes.toString(),
+      'demuxer-max-back-bytes': '0',
+    };
+  }
+
+  Map<String, String> _steadyBufferExtras() {
+    final policy = prefetchPolicy;
+    return {
+      'cache-secs':
+          VerticalFeedPrefetchPolicy.playbackCacheSecs.toStringAsFixed(3),
+      'demuxer-hysteresis-secs': VerticalFeedPrefetchPolicy
+          .playbackHysteresisSecs
+          .toStringAsFixed(3),
+      'demuxer-max-bytes': (policy?.playbackBytes ?? 6291456).toString(),
+      'demuxer-max-back-bytes':
+          (policy?.playbackBackBytes ?? 1048576).toString(),
+    };
+  }
+
+  void _applySteadyBuffer(Player player, String bvid) {
+    final extras = _steadyBufferExtras();
+    var applied = 0;
+    for (final entry in extras.entries) {
+      try {
+        player.setProperty(entry.key, entry.value);
+        applied++;
+      } catch (_) {}
+    }
+    perf?.noteActiveBuffer(
+      bvid: bvid,
+      buffer: '${_describeBuffer(extras)} '
+          '${prefetchPolicy?.debugLabel ?? ''} '
+          'applied=$applied/${extras.length}',
+    );
+  }
 
   String _describeBuffer(Map<String, String> extras) =>
       'cache_secs=${extras['cache-secs']} '
@@ -345,9 +384,6 @@ class VerticalFeedPlayerPool {
   Future<void> _resetSlot(FeedPlayerSlot slot) async {
     final oldBvid = slot.bvid;
     final sw = Stopwatch()..start();
-    if (_prestartBvid == oldBvid) {
-      _prestartBvid = null;
-    }
     // 先清空槽位绑定，避免重置期间又有同 bvid 的 prepare 命中这个槽。
     slot.clearBinding();
     slot.state = FeedSlotState.opening;
@@ -470,7 +506,6 @@ class VerticalFeedPlayerPool {
     slot.height = height;
     slot.durationMs = durationMs;
     slot.error = null;
-    slot.prestarted = false;
     slot.state = FeedSlotState.opening;
 
     final prepareSw = Stopwatch()..start();
@@ -480,19 +515,20 @@ class VerticalFeedPlayerPool {
       perf?.noteOpenStart(
         bvid: bvid,
         path: _sourceStrategy,
-        buffer: _describeBuffer(extras),
+        buffer: '${_describeBuffer(extras)} '
+            '${prefetchPolicy?.debugLabel ?? ''}',
         state: perfSummary,
       );
       final openSw = Stopwatch()..start();
       try {
-        await slot.player.open(
+        await _openOnReusedSlot(
+          slot,
           Media(
             mediaUrl,
             start: startAt,
             extras: extras.isEmpty ? null : extras,
           ),
-          play: false,
-        ).timeout(const Duration(seconds: 20));
+        );
         perf?.noteOpenEnd(
           bvid: bvid,
           elapsedMs: openSw.elapsedMilliseconds,
@@ -551,8 +587,6 @@ class VerticalFeedPlayerPool {
       if (slot.opId == op) {
         slot.state = FeedSlotState.failed;
         slot.error = e.toString();
-        slot.prestarted = false;
-        if (_prestartBvid == bvid) _prestartBvid = null;
         perf?.notePrepareDiscarded(
           bvid: bvid,
           reason: 'open_error',
@@ -586,77 +620,6 @@ class VerticalFeedPlayerPool {
         durationSec.value = d.inSeconds;
       }
     }).catchError((_) {});
-  }
-
-  /// 滚动提示：在用户明确朝某页滑动时，静音预播该槽，
-  /// 让切页瞬间就在出画，而不是等 onPageChanged 才开始解码。
-  Future<void> prestart({
-    required String bvid,
-    String? videoUrl,
-    String? audioUrl,
-    int? width,
-    int? height,
-    int? durationMs,
-  }) async {
-    if (_disposed || bvid.isEmpty) return;
-    if (activeBvid.value == bvid) return;
-
-    var slot = slotFor(bvid);
-    if (slot == null || !slot.isReady) {
-      if (videoUrl == null || videoUrl.isEmpty) return;
-      await prepare(
-        bvid: bvid,
-        videoUrl: videoUrl,
-        audioUrl: audioUrl,
-        width: width,
-        height: height,
-        durationMs: durationMs,
-      );
-      slot = slotFor(bvid);
-    }
-    if (_disposed || slot == null || !slot.isReady) return;
-    if (activeBvid.value == bvid) return;
-
-    if (_prestartBvid != null && _prestartBvid != bvid) {
-      await _stopPrestart();
-    }
-    if (_disposed || activeBvid.value == bvid) return;
-
-    _prestartBvid = bvid;
-    slot.prestarted = true;
-    slot.rendered = true;
-    generation.value++;
-    try {
-      await slot.player.setVolume(0);
-      await slot.player.play();
-    } catch (_) {}
-  }
-
-  /// 取消静音预播；keepBvid 是即将激活的当前页，保留它交给 activate 消费。
-  Future<void> cancelPrestart({String? keepBvid}) async {
-    final id = _prestartBvid;
-    if (id == null || id == keepBvid) return;
-    await _stopPrestart();
-  }
-
-  Future<void> _stopPrestart() async {
-    final id = _prestartBvid;
-    _prestartBvid = null;
-    if (id == null) return;
-    final s = slotFor(id);
-    if (s == null) return;
-    final wasPrestarted = s.prestarted;
-    s.prestarted = false;
-    if (wasPrestarted) {
-      s.rendered = false;
-      if (!_disposed) generation.value++;
-    }
-    if (s.state == FeedSlotState.active || activeBvid.value == id) return;
-    try {
-      await s.player.setVolume(0);
-      await s.player.pause();
-      await s.player.seek(Duration.zero);
-    } catch (_) {}
   }
 
   Future<bool> activate(
@@ -715,14 +678,6 @@ class VerticalFeedPlayerPool {
     if (height != null) target.height = height;
     if (durationMs != null) target.durationMs = durationMs;
 
-    // 之前为别的页预播的槽先停掉；预播的正是本页则直接接过来
-    if (_prestartBvid != null && _prestartBvid != bvid) {
-      await _stopPrestart();
-      if (!stillValid()) return false;
-    }
-    if (_prestartBvid == bvid) _prestartBvid = null;
-    target.prestarted = false;
-
     // 旧的 active 槽降回 ready
     for (final s in _slots) {
       if (s.bvid != null &&
@@ -732,7 +687,6 @@ class VerticalFeedPlayerPool {
       }
     }
 
-    target.rendered = true;
     activeBvid.value = bvid;
     target.state = FeedSlotState.active;
     activeWidth = target.width;
@@ -773,6 +727,7 @@ class VerticalFeedPlayerPool {
         return false;
       }
       audioSessionHandler?.setActive(true);
+      _applySteadyBuffer(target.player, bvid);
     } catch (e, st) {
       if (_firstFrameEpoch == epoch) _firstFramePending = false;
       if (kDebugMode) {
@@ -870,7 +825,6 @@ class VerticalFeedPlayerPool {
   }
 
   Future<void> pause({bool releaseAudioFocus = true}) async {
-    unawaited(_stopPrestart());
     try {
       await activePlayer?.pause();
     } catch (_) {}
@@ -942,7 +896,6 @@ class VerticalFeedPlayerPool {
     onCompleted = null;
     onFirstFrame = null;
     _firstFramePending = false;
-    _prestartBvid = null;
     await _bufSub?.cancel();
     await _posSub?.cancel();
     await _durSub?.cancel();

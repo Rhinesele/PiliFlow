@@ -87,6 +87,10 @@ class VerticalFeedPerf {
     );
   }
 
+  void noteNetworkPolicy(String label) {
+    _log('network_policy $label');
+  }
+
   void noteSwipeStart() {
     if (!_enabled) return;
     if (_collectFrames && _frameSeq != null) {
@@ -276,6 +280,13 @@ class VerticalFeedPerf {
       'open_end bvid=$bvid path=reuse_open ok=$ok '
       'elapsed_ms=$elapsedMs $state',
     );
+  }
+
+  void noteActiveBuffer({
+    required String bvid,
+    required String buffer,
+  }) {
+    _log('active_buffer bvid=$bvid $buffer');
   }
 
   void noteSlotReady({

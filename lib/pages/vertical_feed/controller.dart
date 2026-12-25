@@ -15,6 +15,7 @@ import 'package:PiliPlus/pages/common/common_controller.dart';
 import 'package:PiliPlus/pages/vertical_feed/feed_meta.dart';
 import 'package:PiliPlus/pages/vertical_feed/feed_perf.dart';
 import 'package:PiliPlus/pages/vertical_feed/player_pool.dart';
+import 'package:PiliPlus/pages/vertical_feed/prefetch_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
@@ -40,9 +41,13 @@ enum VerticalFeedPlayMode {
 class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   VerticalFeedController() {
     perf = VerticalFeedPerf();
+    prefetchPolicy = VerticalFeedPrefetchPolicy(
+      onChanged: (policy) => perf.noteNetworkPolicy(policy.debugLabel),
+    );
     playerPool = VerticalFeedPlayerPool(
       maxSlots: DevicePerf.isLowEnd ? 1 : 3,
       perf: perf,
+      prefetchPolicy: prefetchPolicy,
     );
   }
 
@@ -145,6 +150,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 低配设备只用单路，避免多路解码器互相抢资源导致播放卡顿。
   late final VerticalFeedPlayerPool playerPool;
   late final VerticalFeedPerf perf;
+  late final VerticalFeedPrefetchPolicy prefetchPolicy;
 
   VideoController? get videoController => playerPool.activeVideoController;
 
@@ -991,6 +997,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   Future<void> _prepareAround(int index, int token) async {
     // 低配设备单路播放，不预开相邻视频（每多一路就会多一个解码器）
     if (playerPool.maxSlots <= 1) return;
+    if (!prefetchPolicy.allowPreload) return;
     bool stale() =>
         _disposed || token != _loadToken || currentIndex.value != index;
     if (stale()) return;
@@ -999,10 +1006,17 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       if (current != null && current.isNotEmpty) current,
     };
 
-    // 前一个和后一个最常用；优先保留下一条，池更大时再多准备一条
-    final targets = <int>[index + 1, index - 1];
+    // 只主动准备后续条目；上一条已存在时保留在池里，方便回滑。
+    final targets = <int>[index + 1];
     if (playerPool.maxSlots >= 4) {
       targets.add(index + 2);
+    }
+    final prevIndex = index - 1;
+    if (prevIndex >= 0) {
+      final prevBvid = videos[prevIndex].bvid;
+      if (prevBvid != null && prevBvid.isNotEmpty) {
+        keep.add(prevBvid);
+      }
     }
 
     // 先把所有要保留的 bvid 放进 keep，避免准备第一条时把下一条误淘汰。
@@ -1055,6 +1069,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       }
     }
     if (playerPool.maxSlots <= 1) return;
+    if (!prefetchPolicy.allowPreload) return;
     if (index == currentIndex.value) {
       cancelScrollHint();
       return;
@@ -1360,8 +1375,13 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   }
 
   Future<void> _prefetchAround(int index) async {
+    if (!prefetchPolicy.allowPreload) return;
     final targets = <int>{
-      for (final i in [index - 1, index + 1, index + 2, index + 3])
+      for (final i in [
+        index - 1,
+        index + 1,
+        if (playerPool.maxSlots >= 4) index + 2,
+      ])
         if (i >= 0 && i < videos.length) i,
     };
     for (final i in targets) {
@@ -1714,6 +1734,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       handler?.onVerticalFeedDispose();
     }
     playerPool.onCompleted = null;
+    prefetchPolicy.dispose();
     perf.dispose();
     unawaited(playerPool.dispose().whenComplete(perf.logSummary));
     // 竖屏退出时顺带停掉单例，避免回详情页串音
