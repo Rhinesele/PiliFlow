@@ -9,6 +9,7 @@ import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -78,6 +79,9 @@ class VerticalFeedPlayerPool {
   static const _sourceStrategy = 'reuse_open';
   static const _defaultPreloadBytes = 1572864;
   final int maxSlots;
+  bool _lowMemoryMode = false;
+  int get effectiveMaxSlots => _lowMemoryMode ? 1 : maxSlots;
+  bool get isLowMemoryMode => _lowMemoryMode;
   final VerticalFeedPerf? perf;
   final VerticalFeedPrefetchPolicy? prefetchPolicy;
   final List<FeedPlayerSlot> _slots = [];
@@ -131,6 +135,80 @@ class VerticalFeedPlayerPool {
           await s.player.stop();
         } catch (_) {}
       }());
+    }
+  }
+
+  /// 收到系统内存压力后降到单路：取消预打开并重置非 active 槽，
+  /// 释放其媒体/解码器缓冲，保留可复用的 Player/VideoController。
+  Future<void> enterLowMemoryMode() async {
+    if (_disposed || _lowMemoryMode) return;
+    _lowMemoryMode = true;
+    _protectedBvids.clear();
+    cancelPendingPrepares();
+    final active = activeBvid.value;
+    final keep = <String>{
+      if (active != null && active.isNotEmpty) active,
+    };
+    await evictExcept(keep);
+  }
+
+  /// 仅用于错误页的显式“重试”：失败槽可能已经卡在异常状态，换一套
+  /// Player/VideoController。正常滑动换页仍走复用路径，不调用本方法。
+  Future<bool> recreateFailedSlot(String bvid) async {
+    if (_disposed || bvid.isEmpty) return false;
+    final slot = slotFor(bvid);
+    if (slot == null || slot.state != FeedSlotState.failed) return false;
+
+    final wasActive = activeBvid.value == bvid;
+    if (wasActive) {
+      await _unbindActiveStreams();
+      activeBvid.value = null;
+      activeWidth = null;
+      activeHeight = null;
+      isBuffering.value = false;
+      isPlaying.value = false;
+      _activePosition = Duration.zero;
+      positionSec.value = 0;
+      durationSec.value = 0;
+      if (!_positionCtrl.isClosed) _positionCtrl.add(Duration.zero);
+      if (!_playingCtrl.isClosed) _playingCtrl.add(false);
+      audioSessionHandler?.setActive(false);
+    }
+    if (_firstFrameBvid == bvid) {
+      _firstFramePending = false;
+      _firstFrameBvid = null;
+      _firstFrameEpoch = null;
+    }
+
+    _slots.remove(slot);
+    slot.clearBinding();
+    _touchBvid(bvid);
+    perf?.noteSlotRecreate(bvid);
+
+    // 等待旧 Video 控件在下一帧卸载，再释放 Player/纹理。
+    SchedulerBinding.instance.scheduleFrame();
+    await SchedulerBinding.instance.endOfFrame.timeout(
+      const Duration(milliseconds: 250),
+      onTimeout: () {},
+    );
+
+    final sw = Stopwatch()..start();
+    try {
+      await slot.player.dispose();
+    } catch (_) {}
+    perf?.notePlayerDispose(sw.elapsedMilliseconds);
+
+    if (_disposed) return false;
+    try {
+      final fresh = await _createSlot();
+      if (_disposed) {
+        await fresh.player.dispose();
+        return false;
+      }
+      _slots.add(fresh);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -236,7 +314,8 @@ class VerticalFeedPlayerPool {
           break;
       }
     }
-    return 'players=${_slots.length}/$maxSlots active=$active '
+    return 'players=${_slots.length}/$maxSlots '
+        'effective=$effectiveMaxSlots low_memory=$_lowMemoryMode active=$active '
         'ready=$ready opening=$opening failed=$failed idle=$idle '
         'preparing=${_prepareFutures.length} '
         'cancelling=${_cancelPreparingBvids.length} '
@@ -299,7 +378,7 @@ class VerticalFeedPlayerPool {
     for (final s in _slots) {
       if (s.state == FeedSlotState.idle && s.bvid == null) return s;
     }
-    if (_slots.length < maxSlots) {
+    if (_slots.length < effectiveMaxSlots) {
       final s = await _createSlot();
       _slots.add(s);
       return s;
@@ -745,7 +824,7 @@ class VerticalFeedPlayerPool {
         height: height,
         durationMs: durationMs,
         startAt: seekTo,
-        evictActive: maxSlots <= 1,
+        evictActive: effectiveMaxSlots <= 1,
       );
       if (!stillValid()) return false;
       target = slotFor(bvid);
@@ -808,6 +887,11 @@ class VerticalFeedPlayerPool {
       }
       audioSessionHandler?.setActive(true);
       _applySteadyBuffer(target.player, bvid);
+      if (effectiveMaxSlots <= 1) {
+        // 单路/内存压力模式：切到新页后释放上一条已暂停的媒体，
+        // 避免虽然不预开、但旧槽仍占着解码器与媒体缓冲。
+        unawaited(evictExcept({bvid}));
+      }
     } catch (e, st) {
       if (_firstFrameEpoch == epoch) _firstFramePending = false;
       if (kDebugMode) {
@@ -848,6 +932,19 @@ class VerticalFeedPlayerPool {
     try {
       await slot.player.pause();
     } catch (_) {}
+  }
+
+  Future<void> _unbindActiveStreams() async {
+    await _bufSub?.cancel();
+    await _posSub?.cancel();
+    await _durSub?.cancel();
+    await _playSub?.cancel();
+    await _completedSub?.cancel();
+    _bufSub = null;
+    _posSub = null;
+    _durSub = null;
+    _playSub = null;
+    _completedSub = null;
   }
 
   void _bindActiveStreams(Player player, {int? knownDurationMs}) {
@@ -979,16 +1076,7 @@ class VerticalFeedPlayerPool {
     onCompleted = null;
     onFirstFrame = null;
     _firstFramePending = false;
-    await _bufSub?.cancel();
-    await _posSub?.cancel();
-    await _durSub?.cancel();
-    await _playSub?.cancel();
-    await _completedSub?.cancel();
-    _bufSub = null;
-    _posSub = null;
-    _durSub = null;
-    _playSub = null;
-    _completedSub = null;
+    await _unbindActiveStreams();
     for (final s in _slots) {
       final playerSw = Stopwatch()..start();
       try {

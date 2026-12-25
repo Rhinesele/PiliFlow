@@ -56,6 +56,8 @@ class VerticalFeedPerf {
   int _playerDisposeMs = 0;
   int _prepareCancels = 0;
   int _rapidPageChanges = 0;
+  int _slotRecreates = 0;
+  bool _lowMemory = false;
 
   VerticalFeedPerf() {
     if (_enabled) {
@@ -102,6 +104,11 @@ class VerticalFeedPerf {
 
   void noteNetworkPolicy(String label) {
     _log('network_policy $label');
+  }
+
+  void noteLowMemory() {
+    _lowMemory = true;
+    _log('memory_pressure low_memory_mode=true');
   }
 
   void noteSwipeStart() {
@@ -364,6 +371,11 @@ class VerticalFeedPerf {
     );
   }
 
+  void noteSlotRecreate(String bvid) {
+    _slotRecreates++;
+    _log('slot_recreate bvid=$bvid');
+  }
+
   void notePlayerDispose(int elapsedMs) {
     _playerDisposes++;
     _playerDisposeMs += elapsedMs;
@@ -395,7 +407,9 @@ class VerticalFeedPerf {
       'resets=$_resetCount/${_resetMs}ms '
       'disposals=$_playerDisposes/${_playerDisposeMs}ms '
       'prepare_cancels=$_prepareCancels '
-      'rapid_page_changes=$_rapidPageChanges',
+      'rapid_page_changes=$_rapidPageChanges '
+      'slot_recreates=$_slotRecreates '
+      'low_memory=$_lowMemory',
     );
   }
 

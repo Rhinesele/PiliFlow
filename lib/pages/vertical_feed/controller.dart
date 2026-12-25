@@ -27,7 +27,8 @@ import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
-import 'package:flutter/widgets.dart' show ScrollController;
+import 'package:flutter/widgets.dart'
+    show ScrollController, WidgetsBinding, WidgetsBindingObserver;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -38,7 +39,8 @@ enum VerticalFeedPlayMode {
   stop,
 }
 
-class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
+class VerticalFeedController extends GetxController
+    with ScrollOrRefreshMixin, WidgetsBindingObserver {
   VerticalFeedController() {
     perf = VerticalFeedPerf();
     prefetchPolicy = VerticalFeedPrefetchPolicy(
@@ -195,7 +197,16 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       _urlCache.remove(bvid);
     }
     videoError.value = null;
-    unawaited(playIndex(currentIndex.value));
+    unawaited(_retryCurrentVideo(bvid));
+  }
+
+  Future<void> _retryCurrentVideo(String? bvid) async {
+    if (bvid != null && bvid.isNotEmpty) {
+      await playerPool.recreateFailedSlot(bvid);
+      if (_disposed || currentItem?.bvid != bvid) return;
+    }
+    if (_disposed) return;
+    await playIndex(currentIndex.value);
   }
 
   void _refreshProtectedBvids() {
@@ -206,7 +217,9 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
       if (bvid != null && bvid.isNotEmpty) bvids.add(bvid);
     }
     final next = index + 1;
-    if (next >= 0 && next < videos.length) {
+    if (playerPool.effectiveMaxSlots > 1 &&
+        next >= 0 &&
+        next < videos.length) {
       final bvid = videos[next].bvid;
       if (bvid != null && bvid.isNotEmpty) bvids.add(bvid);
     }
@@ -384,6 +397,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   @override
   void onInit() {
     super.onInit();
+    WidgetsBinding.instance.addObserver(this);
     perf.noteSessionStart(
       maxSlots: playerPool.maxSlots,
       lowEnd: DevicePerf.isLowEnd,
@@ -1055,7 +1069,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   /// 切条时又得重新 open + 重建纹理，所以按池容量来选邻居。
   Future<void> _prepareAround(int index, int token) async {
     // 低配设备单路播放，不预开相邻视频（每多一路就会多一个解码器）
-    if (playerPool.maxSlots <= 1) return;
+    if (playerPool.effectiveMaxSlots <= 1) return;
     if (!prefetchPolicy.allowPreload) return;
     bool stale() =>
         _disposed || token != _loadToken || currentIndex.value != index;
@@ -1067,7 +1081,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
     // 只主动准备后续条目；上一条已存在时保留在池里，方便回滑。
     final targets = <int>[index + 1];
-    if (playerPool.maxSlots >= 4) {
+    if (playerPool.effectiveMaxSlots >= 4) {
       targets.add(index + 2);
     }
     final prevIndex = index - 1;
@@ -1127,7 +1141,7 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
         unawaited(_prefetchMeta(hintItem));
       }
     }
-    if (playerPool.maxSlots <= 1) return;
+    if (playerPool.effectiveMaxSlots <= 1) return;
     if (!prefetchPolicy.allowPreload) return;
     if (index == currentIndex.value) {
       cancelScrollHint();
@@ -1434,12 +1448,15 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
   }
 
   Future<void> _prefetchAround(int index) async {
-    if (!prefetchPolicy.allowPreload) return;
+    if (!prefetchPolicy.allowPreload ||
+        playerPool.effectiveMaxSlots <= 1) {
+      return;
+    }
     final targets = <int>{
       for (final i in [
         index - 1,
         index + 1,
-        if (playerPool.maxSlots >= 4) index + 2,
+        if (playerPool.effectiveMaxSlots >= 4) index + 2,
       ])
         if (i >= 0 && i < videos.length) i,
     };
@@ -1810,9 +1827,18 @@ class VerticalFeedController extends GetxController with ScrollOrRefreshMixin {
 
   @override
   void onClose() {
+    WidgetsBinding.instance.removeObserver(this);
     disposePlayer();
     scrollController.dispose();
     super.onClose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    if (_disposed || playerPool.isLowMemoryMode) return;
+    perf.noteLowMemory();
+    unawaited(playerPool.enterLowMemoryMode());
+    _refreshProtectedBvids();
   }
 
   /// 竖屏成为当前页面时接管系统媒体通知
