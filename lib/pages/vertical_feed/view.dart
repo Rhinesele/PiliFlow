@@ -40,6 +40,11 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 /// 评论区与 UP 主投稿面板共用同一高度，避免两套面板高度不一致。
 const double _commentPanelHeightFactor = 0.62;
 
+/// 进度条三态（普通 Slider / 沉浸 ProgressBar / 加载脉冲）的统一高度。
+/// 当前 SliderTheme 的 overlayRadius 为 10，普通 Slider 的实际高度是 20；
+/// 加载脉冲与沉浸 ProgressBar 保持同高，避免切换时进度线上下跳动。
+const double _feedProgressBarHeight = 20;
+
 /// 底部常驻弹幕栏的高度与它和进度条之间的间距。
 const double _persistentDanmakuBarHeight = 40;
 const double _persistentDanmakuBarGap = 6;
@@ -757,6 +762,7 @@ class _VideoPageState extends State<_VideoPage> {
   bool _seeking = false;
   Future<void>? _seekPreviewLoadFuture;
   int _lastSeekPreviewSecond = 0;
+  double _pageHeight = 0;
 
   int _panel = 0;
   bool _coinAlsoLike = true;
@@ -998,7 +1004,11 @@ class _VideoPageState extends State<_VideoPage> {
           );
         },
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+          // 与评论区使用同一页面高度基数和比例，保证评论区与回复详情等高。
+          maxHeight: (_pageHeight > 0
+                  ? _pageHeight
+                  : MediaQuery.sizeOf(context).height) *
+              _commentPanelHeightFactor,
         ),
         enableDrag: true,
       );
@@ -1489,6 +1499,7 @@ class _VideoPageState extends State<_VideoPage> {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
+        _pageHeight = height;
         final landscape = width > height;
         final compact = height < 680 || landscape;
 
@@ -1586,16 +1597,11 @@ class _VideoPageState extends State<_VideoPage> {
                     fit: StackFit.expand,
                     children: [
                       Obx(() {
-                        // 只有当前页挂 Video 控件；相邻预加载只保留解码器，
-                        // 不把纹理送入 GPU 合成，切为当前页时才渲染。
+                        // 相邻的预加载页也挂 Video，提前把纹理/首帧准备好；
+                        // 没有预开槽位的页面 controllerFor 为 null，仍保持纯色占位。
                         final bvid = _meta.bvid;
                         final _ =
                             controller.playerPool.revisionFor(bvid).value;
-                        final isCurrent =
-                            controller.currentIndex.value == widget.index;
-                        if (!isCurrent) {
-                          return const ColoredBox(color: Colors.black);
-                        }
                         final videoController =
                             controller.playerPool.controllerFor(bvid);
 
@@ -2119,7 +2125,9 @@ class _VideoPageState extends State<_VideoPage> {
                           final player = controller.player;
                           final pool = controller.playerPool;
                           if (controller.currentIndex.value != widget.index) {
-                            return const SizedBox(height: 48);
+                            return const SizedBox(
+                              height: _feedProgressBarHeight,
+                            );
                           }
                           // 优先用池的进度（方案B真实播放源）
                           final duration = controller.currentDurationSec();
@@ -2130,12 +2138,14 @@ class _VideoPageState extends State<_VideoPage> {
                                   duration <= 0);
                           if (loading) {
                             return const SizedBox(
-                              height: 48,
+                              height: _feedProgressBarHeight,
                               child: _FeedProgressLoadingBar(),
                             );
                           }
                           if (error != null || duration <= 0) {
-                            return const SizedBox(height: 48);
+                            return const SizedBox(
+                              height: _feedProgressBarHeight,
+                            );
                           }
                           final progress = pool.activeBvid.value != null
                               ? pool.positionSec.value
@@ -2144,8 +2154,8 @@ class _VideoPageState extends State<_VideoPage> {
 
                           final immersiveProgressBar = SizedBox(
                             // 沉浸模式使用 PiliPlus 原生 ProgressBar。
-                            // 保持 48dp 外层高度，使进度线垂直位置与原 Slider 一致。
-                            height: 48,
+                            // 保持与普通 Slider 相同高度，使进度线垂直位置一致。
+                            height: _feedProgressBarHeight,
                             child: Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 5),
                               child: ProgressBar(
@@ -2175,34 +2185,37 @@ class _VideoPageState extends State<_VideoPage> {
                             return immersiveProgressBar;
                           }
 
-                          return SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              trackHeight: 2,
-                              thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 5,
+                          return SizedBox(
+                            height: _feedProgressBarHeight,
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 2,
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 5,
+                                ),
+                                overlayShape: const RoundSliderOverlayShape(
+                                  overlayRadius: 10,
+                                ),
+                                activeTrackColor: Colors.white,
+                                inactiveTrackColor: Colors.white24,
+                                secondaryActiveTrackColor: Colors.white38,
+                                thumbColor: Colors.white,
                               ),
-                              overlayShape: const RoundSliderOverlayShape(
-                                overlayRadius: 10,
+                              child: Slider(
+                                min: 0,
+                                max: (duration > 0 ? duration : 1).toDouble(),
+                                value: (_seeking
+                                        ? controller.feedSeekPreviewSec.value
+                                        : progress)
+                                    .clamp(0, duration)
+                                    .toDouble(),
+                                secondaryTrackValue: buffered
+                                    .clamp(0, duration)
+                                    .toDouble(),
+                                onChangeStart: _onSeekStart,
+                                onChanged: _onSeekUpdate,
+                                onChangeEnd: _onSeekEnd,
                               ),
-                              activeTrackColor: Colors.white,
-                              inactiveTrackColor: Colors.white24,
-                              secondaryActiveTrackColor: Colors.white38,
-                              thumbColor: Colors.white,
-                            ),
-                            child: Slider(
-                              min: 0,
-                              max: (duration > 0 ? duration : 1).toDouble(),
-                              value: (_seeking
-                                      ? controller.feedSeekPreviewSec.value
-                                      : progress)
-                                  .clamp(0, duration)
-                                  .toDouble(),
-                              secondaryTrackValue: buffered
-                                  .clamp(0, duration)
-                                  .toDouble(),
-                              onChangeStart: _onSeekStart,
-                              onChanged: _onSeekUpdate,
-                              onChangeEnd: _onSeekEnd,
                             ),
                           );
                         }),
@@ -3333,7 +3346,7 @@ class _FeedProgressLoadingBarState extends State<_FeedProgressLoadingBar>
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 48,
+      height: _feedProgressBarHeight,
       child: Align(
         alignment: Alignment.center,
         child: Padding(
