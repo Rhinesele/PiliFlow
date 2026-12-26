@@ -111,6 +111,10 @@ class VerticalFeedPerf {
     _log('memory_pressure low_memory_mode=true');
   }
 
+  void noteMemoryPressureIgnored(String reason) {
+    _log('memory_pressure ignored reason=$reason');
+  }
+
   void noteSwipeStart() {
     if (!_enabled) return;
     if (_collectFrames && _frameSeq != null) {

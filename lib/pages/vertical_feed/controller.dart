@@ -28,7 +28,11 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter/widgets.dart'
-    show ScrollController, WidgetsBinding, WidgetsBindingObserver;
+    show
+        AppLifecycleState,
+        ScrollController,
+        WidgetsBinding,
+        WidgetsBindingObserver;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -1815,7 +1819,17 @@ class VerticalFeedController extends GetxController
 
   @override
   void didHaveMemoryPressure() {
-    if (_disposed || playerPool.isLowMemoryMode) return;
+    if (_disposed) return;
+    // Android 在 App 切到后台时会发 TRIM_MEMORY_UI_HIDDEN；Flutter 的 Android
+    // embedding 对 level >= TRIM_MEMORY_RUNNING_LOW 都会回调内存压力，因此切
+    // 后台也会走到这里。低内存模式是粘性的（本页内有效），不能把这种非前台
+    // 的前台资源回调当成真实的内存不足，否则每次切回 App 都会永久只剩 1 路。
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      perf.noteMemoryPressureIgnored('lifecycle=${lifecycle.name}');
+      return;
+    }
+    if (playerPool.isLowMemoryMode) return;
     perf.noteLowMemory();
     unawaited(playerPool.enterLowMemoryMode());
     _refreshProtectedBvids();
