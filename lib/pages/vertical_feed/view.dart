@@ -405,10 +405,17 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                             final settledIndex =
                                 pageController.page?.round() ??
                                     controller.currentIndex.value;
+                            final settledBvid =
+                                settledIndex >= 0 &&
+                                        settledIndex <
+                                            controller.videos.length
+                                    ? controller.videos[settledIndex].bvid
+                                    : controller.currentItem?.bvid;
                             controller.perf.noteSwipeSettled(
                               index: settledIndex,
-                              bvid: controller.currentItem?.bvid,
+                              bvid: settledBvid,
                             );
+                            controller.onScrollSettled(settledIndex);
                           }
                         }
                         return false;
@@ -1577,11 +1584,16 @@ class _VideoPageState extends State<_VideoPage> {
                     fit: StackFit.expand,
                     children: [
                       Obx(() {
-                        // B站式：本页用自己 bvid 的 VideoController 常驻挂载
-                        // 不要求 currentIndex==index 才构建，相邻页也可提前挂纹理
+                        // 只有当前页挂 Video 控件；相邻预加载只保留解码器，
+                        // 不把纹理送入 GPU 合成，切为当前页时才渲染。
                         final bvid = _meta.bvid;
                         final _ =
                             controller.playerPool.revisionFor(bvid).value;
+                        final isCurrent =
+                            controller.currentIndex.value == widget.index;
+                        if (!isCurrent) {
+                          return const ColoredBox(color: Colors.black);
+                        }
                         final videoController =
                             controller.playerPool.controllerFor(bvid);
 

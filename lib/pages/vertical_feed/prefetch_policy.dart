@@ -11,13 +11,15 @@ enum _PrefetchTier {
 /// 竖屏预加载策略。
 ///
 /// connectivity_plus 无法区分 4G/5G，因此把蜂窝网络统一按 4G 量级处理；
-/// 无网络时不再预加载下一条。离开竖屏页面时调用 [dispose]。
+/// 无网络时不再预加载下一条。预加载前向缓冲目标 10s / 8-16MB，
+/// 起播等待仍保持 0.5s 的低阈值；当前页激活后使用独立的 4s 稳态缓冲；
+/// 离开竖屏页面时调用 [dispose]。
 class VerticalFeedPrefetchPolicy {
   VerticalFeedPrefetchPolicy({this.onChanged}) {
     _init();
   }
 
-  static const startupCacheSecs = 0.5;
+  static const preloadCacheSecs = 10.0;
   static const startupHysteresisSecs = 0.5;
   static const playbackCacheSecs = 4.0;
   static const playbackHysteresisSecs = 0.5;
@@ -32,9 +34,9 @@ class VerticalFeedPrefetchPolicy {
   bool get allowPreload => _tier != _PrefetchTier.none;
 
   int get preloadBytes => switch (_tier) {
-        _PrefetchTier.wifi => 1572864, // 1.5 MB
-        _PrefetchTier.mobile => 524288, // 512 KB
-        _PrefetchTier.none => 262144, // 256 KB
+        _PrefetchTier.wifi => 16777216, // 16 MB
+        _PrefetchTier.mobile => 8388608, // 8 MB
+        _PrefetchTier.none => 4194304, // 4 MB
       };
 
   int get playbackBytes => switch (_tier) {

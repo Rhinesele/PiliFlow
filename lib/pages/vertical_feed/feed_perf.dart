@@ -55,7 +55,7 @@ class VerticalFeedPerf {
   int _playerDisposes = 0;
   int _playerDisposeMs = 0;
   int _prepareCancels = 0;
-  int _rapidPageChanges = 0;
+  int _pageChanges = 0;
   int _slotRecreates = 0;
   bool _lowMemory = false;
 
@@ -186,6 +186,15 @@ class VerticalFeedPerf {
     _log(
       'activate_end index=$index bvid=${bvid ?? '-'} ok=$ok '
       'elapsed_ms=$elapsedMs $state',
+    );
+  }
+
+  void notePlaybackStart({
+    required int index,
+    required String? bvid,
+  }) {
+    _log(
+      'play_started index=$index bvid=${bvid ?? '-'}',
     );
   }
 
@@ -355,9 +364,9 @@ class VerticalFeedPerf {
     _log('prepare_cancel bvid=$bvid');
   }
 
-  void noteRapidPageChange(int index) {
-    _rapidPageChanges++;
-    _log('rapid_page_change index=$index action=debounce');
+  void notePageChange(int index) {
+    _pageChanges++;
+    _log('page_changed index=$index');
   }
 
   void notePlayerCreate({
@@ -407,7 +416,7 @@ class VerticalFeedPerf {
       'resets=$_resetCount/${_resetMs}ms '
       'disposals=$_playerDisposes/${_playerDisposeMs}ms '
       'prepare_cancels=$_prepareCancels '
-      'rapid_page_changes=$_rapidPageChanges '
+      'page_changes=$_pageChanges '
       'slot_recreates=$_slotRecreates '
       'low_memory=$_lowMemory',
     );

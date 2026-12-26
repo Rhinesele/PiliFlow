@@ -160,12 +160,7 @@ class VerticalFeedController extends GetxController
   int _loadToken = 0;
   Future<void> _speedQueue = Future<void>.value();
   int _swipeHintIndex = -1;
-  final Stopwatch _pageChangeClock = Stopwatch()..start();
-  Timer? _pageChangeTimer;
   int? _pendingPageIndex;
-  int? _lastPageChangeMs;
-  static const _rapidPageChangeWindowMs = 120;
-  static const _rapidPageChangeDebounceMs = 60;
   bool _disposed = false;
   bool _handlingCompletion = false;
 
@@ -563,10 +558,7 @@ class VerticalFeedController extends GetxController
 
   @override
   Future<void> onRefresh() async {
-    _pageChangeTimer?.cancel();
-    _pageChangeTimer = null;
     _pendingPageIndex = null;
-    _lastPageChangeMs = null;
     _clearMetaCache();
     if (_upMid != null) {
       videos.clear();
@@ -807,50 +799,15 @@ class VerticalFeedController extends GetxController
     }
   }
 
-  /// PageView 翻页入口。快速连续翻页时只处理最终停留的页，
-  /// 中间页不再启动播放器，避免多组 open/activate 交错。
+  /// PageView 翻页入口只做埋点；播放器真正启动延后到滚动结束。
   void onPageChanged(int index) {
-    if (_disposed) return;
-    final now = _pageChangeClock.elapsedMilliseconds;
-    final last = _lastPageChangeMs;
-    _lastPageChangeMs = now;
-    if (last != null && now - last < _rapidPageChangeWindowMs) {
-      // 最新优先：让旧请求立即失效并取消其预打开，不等待旧 open 收尾，
-      // 然后只调度最终停留页，避免中间页多个 open/activate 交错。
-      _pageChangeTimer?.cancel();
-      _pendingPageIndex = index;
-      currentIndex.value = index;
-      ready.value = false;
-      videoError.value = null;
-      _refreshProtectedBvids();
-      _loadToken++;
-      playerPool.cancelPendingActivation();
-      playerPool.cancelPendingPrepares();
-      perf.noteRapidPageChange(index);
-      unawaited(playerPool.pauseActiveForSwitch());
-      _pageChangeTimer = Timer(
-        const Duration(milliseconds: _rapidPageChangeDebounceMs),
-        () {
-          final pending = _pendingPageIndex;
-          _pendingPageIndex = null;
-          _pageChangeTimer = null;
-          if (!_disposed && pending != null) {
-            unawaited(playIndex(pending));
-          }
-        },
-      );
-      return;
-    }
-    _pageChangeTimer?.cancel();
-    _pageChangeTimer = null;
-    _pendingPageIndex = null;
-    unawaited(playIndex(index));
+    if (_disposed || index < 0 || index >= videos.length) return;
+    _pendingPageIndex = index;
+    perf.notePageChange(index);
   }
 
   Future<void> playIndex(int index) async {
     if (_disposed || index < 0 || index >= videos.length) return;
-    _pageChangeTimer?.cancel();
-    _pageChangeTimer = null;
     _pendingPageIndex = null;
 
     final requestBvid = videos[index].bvid;
@@ -1038,8 +995,11 @@ class VerticalFeedController extends GetxController
       _syncAudioMedia();
       _syncAudioPlayback();
 
+      perf.notePlaybackStart(
+        index: index,
+        bvid: bvid,
+      );
       unawaited(_watchPlaybackStart(token, bvid));
-
       // 同步预开相邻，并回收远离的槽
       unawaited(_prepareAround(index, token));
     } catch (e) {
@@ -1047,6 +1007,25 @@ class VerticalFeedController extends GetxController
         _failVideo(bvid, e.toString());
       }
     }
+  }
+
+  /// 滚动完全停止（PageView 的 ScrollEndNotification）。
+  /// 只有最终停留页进入播放器激活，中间翻过的页不启动解码/播放。
+  void onScrollSettled(int index) {
+    if (_disposed) return;
+    final pending = _pendingPageIndex;
+    _pendingPageIndex = null;
+    if (pending == null) return;
+    final target =
+        index >= 0 && index < videos.length ? index : pending;
+    if (target < 0 || target >= videos.length) return;
+    final bvid = videos[target].bvid;
+    if (currentIndex.value == target &&
+        bvid != null &&
+        playerPool.activeBvid.value == bvid) {
+      return;
+    }
+    unawaited(playIndex(target));
   }
 
   Future<void> _watchPlaybackStart(int token, String bvid) async {
@@ -1079,11 +1058,11 @@ class VerticalFeedController extends GetxController
       if (current != null && current.isNotEmpty) current,
     };
 
-    // 只主动准备后续条目；上一条已存在时保留在池里，方便回滑。
-    final targets = <int>[index + 1];
-    if (playerPool.effectiveMaxSlots >= 4) {
-      targets.add(index + 2);
-    }
+    // 当前页左右相邻各预开一路；N±2 只做元数据预取。
+    final targets = <int>[
+      if (index + 1 < videos.length) index + 1,
+      if (index - 1 >= 0) index - 1,
+    ];
     final prevIndex = index - 1;
     if (prevIndex >= 0) {
       final prevBvid = videos[prevIndex].bvid;
@@ -1147,6 +1126,7 @@ class VerticalFeedController extends GetxController
       cancelScrollHint();
       return;
     }
+    if ((index - currentIndex.value).abs() > 1) return;
     if (_swipeHintIndex == index) return;
     _swipeHintIndex = index;
     final item = videos[index];
@@ -1453,11 +1433,7 @@ class VerticalFeedController extends GetxController
       return;
     }
     final targets = <int>{
-      for (final i in [
-        index - 1,
-        index + 1,
-        if (playerPool.effectiveMaxSlots >= 4) index + 2,
-      ])
+      for (final i in [index - 1, index + 1])
         if (i >= 0 && i < videos.length) i,
     };
     for (final i in targets) {
@@ -1472,6 +1448,7 @@ class VerticalFeedController extends GetxController
       if (index + 1 < videos.length) index + 1,
       if (index + 2 < videos.length) index + 2,
       if (index - 1 >= 0) index - 1,
+      if (index - 2 >= 0) index - 2,
     ];
     if (targets.isEmpty) return;
     await Future.wait([
@@ -1800,8 +1777,6 @@ class VerticalFeedController extends GetxController
   void disposePlayer() {
     if (_disposed) return;
     _disposed = true;
-    _pageChangeTimer?.cancel();
-    _pageChangeTimer = null;
     _pendingPageIndex = null;
     _audioPlayWorker?.dispose();
     _audioBufferWorker?.dispose();

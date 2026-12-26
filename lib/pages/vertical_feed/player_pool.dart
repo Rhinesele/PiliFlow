@@ -439,7 +439,7 @@ class VerticalFeedPlayerPool {
     return {
       'cache': 'yes',
       'cache-secs':
-          VerticalFeedPrefetchPolicy.startupCacheSecs.toStringAsFixed(3),
+          VerticalFeedPrefetchPolicy.preloadCacheSecs.toStringAsFixed(3),
       'demuxer-hysteresis-secs': VerticalFeedPrefetchPolicy
           .startupHysteresisSecs
           .toStringAsFixed(3),
@@ -1027,9 +1027,16 @@ class VerticalFeedPlayerPool {
   }
 
   Future<void> play() async {
+    if (_disposed) return;
     try {
-      await activePlayer?.play();
+      final player = activePlayer;
+      if (player == null) return;
+      await player.play();
       audioSessionHandler?.setActive(true);
+      final bvid = activeBvid.value;
+      if (bvid != null && bvid.isNotEmpty) {
+        _applySteadyBuffer(player, bvid);
+      }
     } catch (_) {}
   }
 
