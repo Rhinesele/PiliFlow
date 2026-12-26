@@ -803,6 +803,9 @@ class VerticalFeedPlayerPool {
         (videoUrl != null &&
             videoUrl.isNotEmpty &&
             target.videoUrl != videoUrl);
+    // 已经 ready 的槽位就是上一页预加载完成、可直接复用的目标。
+    // 后续 prepare 仅发生在未预加载或 URL 变化的兜底路径。
+    final reusedReady = !needPrepare && target != null && target.isReady;
     if (needPrepare && (videoUrl == null || videoUrl.isEmpty)) return false;
 
     // 先暂停旧的 active，准备下一条期间不要让旧视频继续出声。
@@ -857,7 +860,18 @@ class VerticalFeedPlayerPool {
       durationSec.value = 0;
     }
 
-    _bindActiveStreams(target.player, knownDurationMs: target.durationMs);
+    perf?.noteActivationHandoff(
+      bvid: bvid,
+      preloaded: reusedReady,
+      bufferMs: target.player.state.buffer.inMilliseconds,
+      startupBufferMs:
+          (VerticalFeedPrefetchPolicy.startupHysteresisSecs * 1000).round(),
+    );
+    _bindActiveStreams(
+      target.player,
+      knownDurationMs: target.durationMs,
+      preloadedReady: reusedReady,
+    );
 
     try {
       if (seekTo != null && seekTo > Duration.zero) {
@@ -900,6 +914,9 @@ class VerticalFeedPlayerPool {
       if (stillValid()) {
         target.state = FeedSlotState.failed;
         target.error = e.toString();
+        isPlaying.value = false;
+        if (!_playingCtrl.isClosed) _playingCtrl.add(false);
+        isBuffering.value = false;
       }
       return false;
     }
@@ -947,7 +964,11 @@ class VerticalFeedPlayerPool {
     _completedSub = null;
   }
 
-  void _bindActiveStreams(Player player, {int? knownDurationMs}) {
+  void _bindActiveStreams(
+    Player player, {
+    int? knownDurationMs,
+    bool preloadedReady = false,
+  }) {
     _bufSub?.cancel();
     _posSub?.cancel();
     _durSub?.cancel();
@@ -955,7 +976,19 @@ class VerticalFeedPlayerPool {
     _completedSub?.cancel();
 
     try {
-      isBuffering.value = player.state.buffering;
+      // media_kit 在 open(play:false) 时会因 START_FILE 把 buffering 置为
+      // true，而预加载槽位本身就是暂停态（playing=false）。切页 activate
+      // 时直接映射这两个值，每次切换都会先闪一段加载脉冲和暂停图标；
+      // 实际上播放器已经 ready，马上要 play。对已预加载且缓存达到起播阈值
+      // 的槽位按“即将播放”处理，后续真实的 buffering/playing 事件仍会覆盖。
+      final startupBuffer = Duration(
+        milliseconds:
+            (VerticalFeedPrefetchPolicy.startupHysteresisSecs * 1000).round(),
+      );
+      final hasStartupBuffer = player.state.buffer >= startupBuffer;
+      isBuffering.value = preloadedReady && hasStartupBuffer
+          ? false
+          : player.state.buffering;
       _activePosition = player.state.position;
       positionSec.value = _activePosition.inSeconds;
       if (!_positionCtrl.isClosed) _positionCtrl.add(_activePosition);
@@ -964,9 +997,12 @@ class VerticalFeedPlayerPool {
       if (knownDurationMs != null && knownDurationMs > 0) {
         durationSec.value = (knownDurationMs / 1000).round();
       }
-      isPlaying.value = player.state.playing;
-      if (!_playingCtrl.isClosed) _playingCtrl.add(isPlaying.value);
     } catch (_) {}
+
+    // activate 的下一个动作就是 play()；先按播放中处理，避免把切页瞬间
+    // 的暂停态误显示成用户暂停。play 的 playing 事件会继续校准。
+    isPlaying.value = true;
+    if (!_playingCtrl.isClosed) _playingCtrl.add(true);
 
     _bufSub = player.stream.buffering.listen((v) {
       if (!_disposed) isBuffering.value = v;

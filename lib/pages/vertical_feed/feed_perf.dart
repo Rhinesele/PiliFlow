@@ -332,6 +332,21 @@ class VerticalFeedPerf {
     );
   }
 
+  /// activate 交接信息：preloaded=false 表示预加载未命中；
+  /// [bufferMs] 是 demuxer 已缓存的前向时长，[startupBufferMs] 是起播阈值。
+  /// 用来确认“切页加载”究竟是预加载未命中，还是已命中但 UI 状态投影错误。
+  void noteActivationHandoff({
+    required String bvid,
+    required bool preloaded,
+    required int bufferMs,
+    required int startupBufferMs,
+  }) {
+    _log(
+      'activate_handoff bvid=$bvid preloaded=$preloaded '
+      'buffer_ms=$bufferMs startup_ms=$startupBufferMs',
+    );
+  }
+
   void notePrepareDiscarded({
     required String bvid,
     required String reason,

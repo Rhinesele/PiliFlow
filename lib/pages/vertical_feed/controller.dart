@@ -1692,7 +1692,8 @@ class VerticalFeedController extends GetxController
   }
 
 
-  /// 当前视频时长（秒）：只用池 + URL 缓存，绝不用详情页单例 duration
+  /// 当前视频时长（秒）：只用池、当前竖屏条目和 URL 缓存，
+  /// 绝不用详情页单例 duration。
   int currentDurationSec() {
     final poolD = playerPool.durationSec.value;
     if (poolD > 0) return poolD;
@@ -1708,6 +1709,10 @@ class VerticalFeedController extends GetxController
     if (slotD != null && slotD > 0) {
       return (slotD / 1000).round();
     }
+    // 播放地址响应偶尔没有 timelength；竖屏条目自带 duration（秒），
+    // 用它兜底可避免片长未知时被 loading 条件误判成还在加载。
+    final itemD = currentItem?.duration;
+    if (itemD != null && itemD > 0) return itemD;
     return 0;
   }
 
