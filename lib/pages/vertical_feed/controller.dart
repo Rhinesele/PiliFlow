@@ -1886,12 +1886,24 @@ class VerticalFeedController extends GetxController
 
   void _skipToNext() {
     final next = currentIndex.value + 1;
-    if (next < videos.length) unawaited(playIndex(next));
+    if (next < videos.length) {
+      if (onCompleted != null) {
+        onCompleted!(next);
+      } else {
+        unawaited(playIndex(next));
+      }
+    }
   }
 
   void _skipToPrevious() {
     final previous = currentIndex.value - 1;
-    if (previous >= 0) unawaited(playIndex(previous));
+    if (previous >= 0) {
+      if (onCompleted != null) {
+        onCompleted!(previous);
+      } else {
+        unawaited(playIndex(previous));
+      }
+    }
   }
 
   void _syncAudioMedia() {

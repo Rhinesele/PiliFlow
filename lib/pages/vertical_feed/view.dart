@@ -86,6 +86,8 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
           duration: const Duration(milliseconds: 260),
           curve: Curves.easeOut,
         );
+      } else {
+        unawaited(controller.playIndex(index));
       }
     };
   }
